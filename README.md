@@ -32,7 +32,7 @@ Good to know:
 4. **Tick the permissions it needs.** Click anywhere on a permission to tick it. Press `/` to search, and switch **All** to **Selected** to see only what the role grants.
 5. **Read the markers under the role's name.** **to check** lists likely mistakes, most with a one-click fix. **new** lists permissions Microsoft has added since you last reviewed the role.
 6. **Plan who gets it.** On the **Assignments** tab, record the admin groups, scope groups and scope tags.
-7. **Share it.** **Export Excel** makes a workbook, **Compare Image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant.
+7. **Share it.** **Export Excel** makes a workbook, **Export Image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant.
 8. **Keep a copy.** **Backup and Import** saves everything to one file, and reads it back in on any PC.
 
 Everything is saved automatically as you go.
@@ -95,7 +95,7 @@ Everything is saved automatically as you go.
 
 **Export comparison image** — Generate a side-by-side PNG of all roles showing which permissions each one has selected. Useful for reviews and documentation.
 
-**Backup and restore** — **Backup and Import** saves everything to one file, and brings a file back in either alongside your current roles or in place of them. Use it to move between PCs or hand a design to a colleague. A file is checked as it is read: anything in it the app can't understand is skipped and reported, never quietly dropped.
+**Backup and restore** — **Backup and Import** saves everything to one file, and brings a file back in either alongside your current roles or in place of them. Use it to move between PCs or hand a design to a colleague. Choose the file, or drop it onto the open dialog. A file is checked as it is read: anything in it the app can't understand is skipped and reported, never quietly dropped.
 
 <p align="center"><img src="docs/screenshots/backup-import.png" width="720" alt="Backup and Import, after choosing a backup file: the app says what is in it and offers to add or replace"></p>
 
@@ -115,7 +115,7 @@ Everything is saved automatically as you go.
 
 ![The same editor in dark mode](docs/screenshots/dark-mode.png)
 
-**Keyboard and small screens** — Roles, folders, categories and checkboxes are all reachable from the keyboard. On a narrow window the role list tucks into a slide-out panel.
+**Keyboard and small screens** — Roles, folders, categories and checkboxes are all reachable from the keyboard, with a clear outline on whatever has focus. Closing a dialog or menu puts you back on the button that opened it. On a narrow window the role list tucks into a slide-out panel and the role's header and toolbar rearrange to fit, down to phone width.
 
 **Persists locally** — Everything saves automatically on your own machine. Your roles are there next time you open the app.
 

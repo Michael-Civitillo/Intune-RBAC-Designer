@@ -20,7 +20,7 @@ function exportToExcel(roles) {
   }
   try {
     buildAndSaveWorkbook(roles);
-    showToast('Excel file exported successfully!', 'success');
+    showToast('Excel file saved.', 'success');
   } catch (err) {
     console.error(err);
     showToast("The Excel file couldn't be created. Nothing was exported.", 'error');

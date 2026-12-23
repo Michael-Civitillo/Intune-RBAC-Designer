@@ -302,9 +302,9 @@ function openDataDialog() {
     onClose: () => {
       open = false;
       // The dialog element is shared, so its drop handlers must not outlive this dialog
-      const body = document.getElementById('dialog-body');
-      body.ondragover = null;
-      body.ondrop = null;
+      const box = document.getElementById('dialog-box');
+      box.ondragover = box.ondragleave = box.ondrop = null;
+      box.classList.remove('is-dragover');
     },
     body: `
       <section class="data-section">
@@ -325,7 +325,7 @@ function openDataDialog() {
 
       <section class="data-section">
         <h3>Bring in a file</h3>
-        <p>A backup from this app, roles exported from Intune, or Intune's permission IDs. The app works out which it is.</p>
+        <p>A backup from this app, roles exported from Intune, or Intune's permission IDs. The app works out which it is. You can also drop a file anywhere on this window.</p>
         <div class="data-actions">
           <button class="btn btn-secondary" id="data-choose">${icon(ICON.upload, 15)} Choose a file</button>
           <button class="btn btn-ghost" id="data-paste-toggle">Paste text instead</button>
@@ -454,9 +454,11 @@ function openDataDialog() {
   });
 
   // Dropping a file anywhere on the dialog works too
-  dialog.body.ondragover = e => { e.preventDefault(); };
-  dialog.body.ondrop = async e => {
+  dialog.box.ondragover = e => { e.preventDefault(); dialog.box.classList.add('is-dragover'); };
+  dialog.box.ondragleave = e => { if (!dialog.box.contains(e.relatedTarget)) dialog.box.classList.remove('is-dragover'); };
+  dialog.box.ondrop = async e => {
     e.preventDefault();
+    dialog.box.classList.remove('is-dragover');
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (!file) return;
     const text = await file.text();

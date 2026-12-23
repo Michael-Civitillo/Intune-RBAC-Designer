@@ -116,10 +116,10 @@ async function exportComparisonImage(roles) {
     link.href = canvas.toDataURL('image/png');
     link.click();
 
-    showToast('Comparison image exported!', 'success');
+    showToast('Comparison image saved.', 'success');
   } catch (err) {
     container.style.left = '-9999px';
     console.error(err);
-    showToast('Image export failed. Try fewer roles.', 'error');
+    showToast("The image couldn't be created. Try comparing fewer roles.", 'error');
   }
 }

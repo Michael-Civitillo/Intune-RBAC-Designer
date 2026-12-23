@@ -12,6 +12,7 @@ let filterMode        = 'all';         // 'all' | 'selected' | 'new'
 let editorTab         = 'permissions'; // 'permissions' | 'assignments'
 let showDescriptions  = true;
 let toastTimer        = null;
+let toastDelay        = 0;    // how long the current toast stays up; 0 = until dismissed
 let dragState         = null; // { roleId, ghost, sourceEl }
 let suppressNextClick = false; // eat the click that follows a completed drag
 
@@ -320,12 +321,33 @@ function showToast(msg, type = '', action = null) {
   requestAnimationFrame(() => toast.classList.add('show'));
   clearTimeout(toastTimer);
   // A sticky toast stays until its button is pressed
-  if (!action?.sticky) toastTimer = setTimeout(hideToast, action ? 8000 : 3000);
+  toastDelay = action?.sticky ? 0 : action ? 8000 : 3000;
+  if (toastDelay) toastTimer = setTimeout(hideToast, toastDelay);
 }
 
 function hideToast() {
   clearTimeout(toastTimer);
-  document.getElementById('toast').classList.remove('show');
+  const toast = document.getElementById('toast');
+  // Focus must not be left on a button that is about to disappear
+  if (toast.contains(document.activeElement)) document.activeElement.blur();
+  toast.classList.remove('show');
+}
+
+// A toast doesn't vanish from under the pointer, or while its button has the keyboard:
+// Undo is no use if it goes away as you reach for it.
+function initToast() {
+  const toast = document.getElementById('toast');
+  const hold    = () => clearTimeout(toastTimer);
+  const release = () => {
+    clearTimeout(toastTimer);
+    if (toastDelay && toast.classList.contains('show') && !toast.matches(':hover') && !toast.contains(document.activeElement)) {
+      toastTimer = setTimeout(hideToast, Math.min(toastDelay, 4000));
+    }
+  };
+  toast.addEventListener('mouseenter', hold);
+  toast.addEventListener('mouseleave', release);
+  toast.addEventListener('focusin', hold);
+  toast.addEventListener('focusout', () => setTimeout(release, 0));
 }
 
 // ── Tooltip ───────────────────────────────────────────────────────────────────
@@ -351,12 +373,29 @@ document.addEventListener('mousemove', e => { if (tooltip.classList.contains('vi
 // One reusable dialog. `body` and `footer` are HTML strings; anything carrying `data-close`
 // closes it. Returns the elements so the caller can wire up its own controls.
 let dialogOnClose = null;
+let dialogOpener  = null;   // what had the keyboard when the dialog opened; gets it back on close
+
+// Focuses `el` if it can take focus right now (it may have been redrawn away or hidden)
+function focusIfPossible(el) {
+  if (!el || !el.isConnected) return false;
+  el.focus({ preventScroll: true });
+  return document.activeElement === el;
+}
 
 function openDialog({ eyebrow = '', title, body = '', footer = '', size = 'md', onClose = null }) {
   closeMenu();
   const overlay = document.getElementById('dialog');
   const box     = document.getElementById('dialog-box');
-  if (overlay.classList.contains('open') && dialogOnClose) dialogOnClose();
+  if (overlay.classList.contains('open')) {
+    // One dialog leading to another (summary -> checks): the first opener is still the way back
+    if (dialogOnClose) dialogOnClose();
+  } else if (document.body.classList.contains('sidebar-open')) {
+    // Opened from the slide-out role list: put that away, and come back to its button
+    closeSidebar();
+    dialogOpener = document.getElementById('btn-open-sidebar');
+  } else {
+    dialogOpener = document.activeElement;
+  }
 
   document.getElementById('dialog-eyebrow').textContent = eyebrow;
   document.getElementById('dialog-eyebrow').hidden = !eyebrow;
@@ -381,9 +420,12 @@ function closeDialog() {
   if (!overlay.classList.contains('open')) return;
   overlay.classList.remove('open');
   setBackgroundInert(false);
-  const done = dialogOnClose;
+  const done   = dialogOnClose;
+  const opener = dialogOpener;
   dialogOnClose = null;
+  dialogOpener  = null;
   if (done) done();
+  focusIfPossible(opener);
 }
 
 // While a dialog is up, the page behind it is out of reach of the keyboard too
@@ -408,12 +450,15 @@ function initDialog() {
 
 // ── Popover menu ──────────────────────────────────────────────────────────────
 // items: [{ label, hint?, icon?, onSelect }]
-let openMenuEl = null;
+let openMenuEl     = null;
+let openMenuAnchor = null;   // the button the open menu belongs to
 
 function closeMenu() {
   if (!openMenuEl) return;
   openMenuEl.remove();
   openMenuEl = null;
+  openMenuAnchor?.setAttribute('aria-expanded', 'false');
+  openMenuAnchor = null;
   document.removeEventListener('mousedown', onMenuOutside, true);
 }
 
@@ -431,7 +476,8 @@ function openMenu(anchor, items) {
     btn.className = 'menu-item';
     btn.setAttribute('role', 'menuitem');
     btn.innerHTML = `${item.icon ? icon(item.icon, 15) : ''}<span class="menu-text"><span class="menu-label">${escHtml(item.label)}</span>${item.hint ? `<span class="menu-hint">${escHtml(item.hint)}</span>` : ''}</span>`;
-    btn.addEventListener('click', () => { closeMenu(); item.onSelect(); });
+    // Focus goes back to the menu's button first, so whatever the item opens can return there
+    btn.addEventListener('click', () => { closeMenu(); anchor.focus(); item.onSelect(); });
     menu.appendChild(btn);
   });
   menu.addEventListener('keydown', e => {
@@ -439,7 +485,12 @@ function openMenu(anchor, items) {
     const at = buttons.indexOf(document.activeElement);
     if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(at + 1) % buttons.length].focus(); }
     if (e.key === 'ArrowUp')   { e.preventDefault(); buttons[(at - 1 + buttons.length) % buttons.length].focus(); }
-    if (e.key === 'Escape')    { e.preventDefault(); closeMenu(); anchor.focus(); }
+    if (e.key === 'Home')      { e.preventDefault(); buttons[0].focus(); }
+    if (e.key === 'End')       { e.preventDefault(); buttons[buttons.length - 1].focus(); }
+    // Stop here: the page's own Escape handler would otherwise act on it as well
+    if (e.key === 'Escape')    { e.preventDefault(); e.stopPropagation(); closeMenu(); anchor.focus(); }
+    // Tab moves on from the menu's button, as if the menu had never been in the way
+    if (e.key === 'Tab')       { closeMenu(); anchor.focus(); }
   });
   document.body.appendChild(menu);
 
@@ -451,6 +502,8 @@ function openMenu(anchor, items) {
   menu.style.top  = top + 'px';
 
   openMenuEl = menu;
+  openMenuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
   menu.querySelector('.menu-item').focus();
   document.addEventListener('mousedown', onMenuOutside, true);
 }
@@ -499,8 +552,12 @@ async function copyText(text) {
 }
 
 // ── Small-screen sidebar drawer ───────────────────────────────────────────────
-function openSidebar()  { document.body.classList.add('sidebar-open'); }
-function closeSidebar() { document.body.classList.remove('sidebar-open'); }
+function setSidebarOpen(open) {
+  document.body.classList.toggle('sidebar-open', open);
+  document.getElementById('btn-open-sidebar').setAttribute('aria-expanded', String(open));
+}
+function openSidebar()  { setSidebarOpen(true); }
+function closeSidebar() { setSidebarOpen(false); }
 
 // ── Group Operations ──────────────────────────────────────────────────────────
 function createGroup(name = 'New Folder') {
@@ -721,6 +778,8 @@ function showRolePermission(roleId, category, action) {
   if (!row) return;
   setCategoryCollapsed(row.closest('.category-block'), false);
   row.scrollIntoView({ block: 'center' });
+  // Carry on from here with the keyboard, too
+  row.querySelector('input[type="checkbox"]').focus({ preventScroll: true });
   row.classList.add('flash');
   setTimeout(() => row.classList.remove('flash'), 2400);
 }
@@ -772,14 +831,16 @@ function confirmDestructive(items) {
 
     list.innerHTML = items.map(({ category, action }) => `
       <li>
-        <span class="destructive-perm-name">${escHtml(category)} — ${escHtml(action)}</span>
+        <span class="destructive-perm-name">${escHtml(category)} – ${escHtml(action)}</span>
         <span class="destructive-perm-desc">${escHtml(getPermDescription(category, action))}</span>
       </li>`).join('');
     dontShow.checked = false;
 
+    const asker = document.activeElement;
     function cleanup() {
       modal.classList.remove('open');
       setBackgroundInert(false);
+      focusIfPossible(asker);
       btnOk.removeEventListener('click', onOk);
       btnCancel.removeEventListener('click', onCancel);
       modal.removeEventListener('click', onBackdrop);
@@ -1026,9 +1087,12 @@ function applyFilter() {
   const filtering = !!q || filterMode !== 'all';
   pane.classList.toggle('is-filtering', filtering);
   pane.classList.toggle('is-searching', !!q);
+  pane.dataset.filter = filterMode;
   document.getElementById('btn-expand-all').disabled   = filtering;
   document.getElementById('btn-collapse-all').disabled = filtering;
-  document.querySelector('.search-wrap').classList.toggle('has-query', !!searchQuery);
+  const searchWrap = document.querySelector('.search-wrap');
+  searchWrap.classList.toggle('has-query', !!searchQuery);
+  searchWrap.classList.toggle('has-count', !!q);
   document.querySelectorAll('.segmented button').forEach(btn => {
     const on = btn.dataset.filter === filterMode;
     btn.classList.toggle('active', on);
@@ -1053,7 +1117,8 @@ function applyFilter() {
         : filterMode === 'new'
           ? `None of the new permissions match "${searchQuery.trim()}".`
           : `Nothing matches "${searchQuery.trim()}". Try a category, a permission name, or a word from its description.`;
-    empty.querySelector('button').textContent = nothingSelected ? 'Show all permissions' : 'Clear filters';
+    empty.querySelector('button').textContent = nothingSelected ? 'Show all permissions'
+      : filterMode === 'all' ? 'Clear search' : 'Clear filters';
   }
 }
 
@@ -1364,35 +1429,33 @@ function renderMainPanel() {
     <div class="role-editor">
       <div class="role-editor-header">
         <div class="inner">
-          <div class="role-header-left">
-            <input class="role-name-input" type="text" value="${escHtml(role.name)}"
-              placeholder="Name this role" id="role-name-input" maxlength="100" aria-label="Role name" autocomplete="off" spellcheck="false"/>
-            <textarea class="role-desc-input" id="role-desc-input" rows="1" maxlength="500"
-              placeholder="Add a description: what is this role for?" aria-label="Role description">${escHtml(role.description)}</textarea>
-            <div class="role-meta">
-              <label class="folder-chip" title="Move to folder">
-                ${FOLDER_ICON(13)}
-                <select id="role-group-select" class="role-group-select" aria-label="Folder">${groupOptionsHtml(role)}</select>
-              </label>
-              <span class="meta-sep">·</span>
-              <div class="perm-stats" id="perm-stats"></div>
-              <button class="pill" id="checks-pill" title="See what to double-check in this role" hidden></button>
-              <button class="pill pill-new" id="new-pill" title="Permissions Microsoft added after this role was last reviewed" hidden></button>
-            </div>
-          </div>
+          <input class="role-name-input" type="text" value="${escHtml(role.name)}"
+            placeholder="Name this role" id="role-name-input" maxlength="100" aria-label="Role name" autocomplete="off" spellcheck="false"/>
           <div class="role-editor-actions">
-            <button class="btn btn-secondary" id="btn-summary">${icon(ICON.summary, 15)} Summary</button>
-            <button class="btn btn-secondary" id="btn-clone">${icon(ICON.copy, 15)} Clone</button>
+            <button class="btn btn-secondary" id="btn-summary" title="See everything about this role on one page">${icon(ICON.summary, 15)} Summary</button>
+            <button class="btn btn-secondary btn-icon-narrow" id="btn-clone" title="Make a copy of this role" aria-label="Clone">${icon(ICON.copy, 15)}<span class="btn-label">Clone</span></button>
             <button class="btn btn-secondary" id="btn-intune" title="Get a script or JSON that creates this role in Intune">${icon(ICON.cloud, 15)} Create in Intune</button>
-            <button class="btn btn-danger" id="btn-delete">${icon(ICON.trash, 15)} Delete</button>
+            <button class="btn btn-danger btn-icon-narrow" id="btn-delete" title="Delete this role (you can undo it)" aria-label="Delete">${icon(ICON.trash, 15)}<span class="btn-label">Delete</span></button>
+          </div>
+          <textarea class="role-desc-input" id="role-desc-input" rows="1" maxlength="500"
+            placeholder="Add a description: what is this role for?" aria-label="Role description">${escHtml(role.description)}</textarea>
+          <div class="role-meta">
+            <label class="folder-chip" title="Move to folder">
+              ${FOLDER_ICON(13)}
+              <select id="role-group-select" class="role-group-select" aria-label="Folder">${groupOptionsHtml(role)}</select>
+            </label>
+            <span class="meta-sep">·</span>
+            <div class="perm-stats" id="perm-stats"></div>
+            <button class="pill" id="checks-pill" title="See what to double-check in this role" hidden></button>
+            <button class="pill pill-new" id="new-pill" title="Permissions Microsoft added after this role was last reviewed" hidden></button>
           </div>
         </div>
-        <div class="role-tabs" role="tablist">
-          <button class="tab" role="tab" data-tab="permissions">Permissions</button>
-          <button class="tab" role="tab" data-tab="assignments">Assignments <span class="tab-count" id="tab-assignments-count" hidden></span></button>
+        <div class="role-tabs" role="tablist" aria-label="Role sections">
+          <button class="tab" role="tab" id="tab-permissions" data-tab="permissions" aria-controls="tab-body">Permissions</button>
+          <button class="tab" role="tab" id="tab-assignments" data-tab="assignments" aria-controls="tab-body">Assignments <span class="tab-count" id="tab-assignments-count" hidden></span></button>
         </div>
       </div>
-      <div class="tab-body" id="tab-body"></div>
+      <div class="tab-body" id="tab-body" role="tabpanel"></div>
     </div>`;
 
   // ── Header ──
@@ -1438,8 +1501,16 @@ function renderMainPanel() {
     renderEditorTab(role);
   });
 
-  panel.querySelectorAll('.role-tabs .tab').forEach(tab => {
+  const tabs = [...panel.querySelectorAll('.role-tabs .tab')];
+  tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => { editorTab = tab.dataset.tab; renderEditorTab(role); });
+    tab.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      next.focus();
+      next.click();
+    });
   });
 
   hideTooltip();
@@ -1451,8 +1522,10 @@ function renderEditorTab(role) {
     const on = tab.dataset.tab === editorTab;
     tab.classList.toggle('active', on);
     tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
   });
   const body = document.getElementById('tab-body');
+  body.setAttribute('aria-labelledby', `tab-${editorTab}`);
   clampObserver.disconnect();
   if (editorTab === 'assignments') renderAssignmentsTab(body, role);
   else renderPermissionsTab(body, role);
@@ -1467,6 +1540,7 @@ function renderPermissionsTab(body, role) {
           ${icon(ICON.search, 15, 'class="search-icon"')}
           <input class="search-input" type="text" placeholder="Search permissions" aria-label="Search permissions"
             id="perm-search" value="${escHtml(searchQuery)}" autocomplete="off" spellcheck="false"/>
+          <span class="result-count" id="result-count" role="status" hidden></span>
           <kbd class="search-kbd" title="Press / to search">/</kbd>
           <button class="search-clear" id="perm-search-clear" title="Clear search" aria-label="Clear search">${icon(ICON.x, 12, 'stroke-width="2.6"')}</button>
         </div>
@@ -1475,7 +1549,6 @@ function renderPermissionsTab(body, role) {
           <button data-filter="selected">Selected <span class="seg-count" id="seg-selected-count">0</span></button>
           <button data-filter="new" hidden>New <span class="seg-count">0</span></button>
         </div>
-        <span class="result-count" id="result-count" role="status" hidden></span>
         <div class="toolbar-spacer"></div>
         <label class="switch" title="Show each permission's description in the list">
           <input type="checkbox" id="toggle-descriptions" ${showDescriptions ? 'checked' : ''}/>
@@ -1483,8 +1556,8 @@ function renderPermissionsTab(body, role) {
           <span>Descriptions</span>
         </label>
         <div class="toolbar-group">
-          <button class="btn btn-ghost btn-sm" id="btn-expand-all" title="Expand all categories">${icon(ICON.expand, 15)}<span class="btn-label">Expand All</span></button>
-          <button class="btn btn-ghost btn-sm" id="btn-collapse-all" title="Collapse all categories">${icon(ICON.collapse, 15)}<span class="btn-label">Collapse All</span></button>
+          <button class="btn btn-ghost btn-sm" id="btn-expand-all" title="Expand all categories" aria-label="Expand all categories">${icon(ICON.expand, 15)}<span class="btn-label">Expand All</span></button>
+          <button class="btn btn-ghost btn-sm" id="btn-collapse-all" title="Collapse all categories" aria-label="Collapse all categories">${icon(ICON.collapse, 15)}<span class="btn-label">Collapse All</span></button>
         </div>
       </div>
     </div>
@@ -1577,9 +1650,11 @@ function renderPermissionsTab(body, role) {
       const cat    = row.dataset.cat;
       const action = row.dataset.action;
 
-      if (cb.checked && isDestructive(cat, action)) {
-        const ok = await confirmDestructive([{ category: cat, action }]);
-        if (!ok) { cb.checked = false; return; }
+      if (cb.checked && isDestructive(cat, action) && !suppressDestructiveWarnings) {
+        // Not ticked until the answer is yes: the box must never show a grant that isn't there
+        cb.checked = false;
+        if (!(await confirmDestructive([{ category: cat, action }]))) return;
+        cb.checked = true;
       }
 
       togglePermission(cat, action);
@@ -1763,6 +1838,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initSidebarResize();
   initShortcuts();
   initDialog();
+  initToast();
 
   document.getElementById('btn-dark-mode').addEventListener('click', () => {
     applyDarkMode(document.documentElement.getAttribute('data-theme') !== 'dark', true);
@@ -1780,6 +1856,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-open-sidebar').addEventListener('click', openSidebar);
   document.getElementById('sidebar-backdrop').addEventListener('click', closeSidebar);
+
+  // A file dropped anywhere other than on "Backup and import" would otherwise make a browser
+  // leave the app to show that file
+  ['dragover', 'drop'].forEach(type => window.addEventListener(type, e => {
+    if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault();
+  }));
 
   render();
   if (loadProblem) showToast(loadProblem, 'error', { label: 'OK', sticky: true, onClick: () => {} });
