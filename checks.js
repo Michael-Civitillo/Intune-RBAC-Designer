@@ -229,8 +229,10 @@ function runChecks(role, allRoles = []) {
   mergedAccess(role, allRoles).forEach(({ group, tags, extras }) => {
     const more = extras.map(e => `${catLabel(e.category)} ${placeName(e.tag, tags)}: ${listActions(e.gained)}`);
     const from = [...new Set(extras.flatMap(e => e.from))].filter(r => r !== role).map(r => `"${r.name || 'Unnamed role'}"`);
+    // Seeing a little more is worth knowing; being able to do more is worth a warning
+    const onlySees = extras.every(e => e.gained.every(a => VIEW_ACTION.test(a)));
     findings.push({
-      id: `merged:${group.key}`, level: 'warn', group: group.key,
+      id: `merged:${group.key}`, level: onlySees ? 'info' : 'warn', group: group.key,
       title: `${group.name} gets more than this role gives it`,
       detail: `It also holds ${from.length > 2 ? `${from.length} other roles` : from.join(' and ')}, and Intune merges permissions in the same category. So it can also do this: ${more.slice(0, 3).join('; ')}${more.length > 3 ? `; and more in ${more.length - 3} other places` : ''}.`,
     });

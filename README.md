@@ -27,12 +27,12 @@ Good to know:
 ## Getting started
 
 1. **Start the app.** Run the [Windows exe](#download-for-windows), or download this repo and open `index.html` in Chrome, Edge or Safari. There is no `npm install`, no config and no account.
-2. **Create a role.** Click **New Role** for a blank one. The arrow next to it has two shortcuts: **From a built-in role** copies one of Microsoft's roles for you to trim down, and **Import from a file** brings in a backup or roles exported from Intune.
+2. **Create a role.** Click **New Role** for a blank one. The arrow next to it has more: **From a built-in role** copies one of Microsoft's roles for you to trim down, **Windows 365 role** starts one for managing Cloud PCs, and **Import from a file** brings in a backup or roles exported from Intune.
 3. **Name it and say what it's for.** The name and a short description go at the top of the role. To group roles, make folders such as *Service desk* or *Windows* with the folder button next to **New Role**, then drag roles into them.
 4. **Tick the permissions it needs.** Click anywhere on a permission to tick it. Press `/` to search, and switch **All** to **Selected** to see only what the role grants.
-5. **Read the markers under the role's name.** **to check** lists likely mistakes, most with a one-click fix. **new** lists permissions Microsoft has added since you last reviewed the role.
-6. **Plan who gets it.** On the **Assignments** tab, record the admin groups, scope groups and scope tags.
-7. **Share it.** **Export Excel** makes a workbook, **Export Image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant.
+5. **Read the markers under the role's name.** **to check** lists likely mistakes, most with a one-click fix. **new** lists permissions Microsoft has added since you last reviewed the role. **changes** lists what differs from the live role, if it came from Intune.
+6. **Plan who gets it.** On the **Assignments** tab, record the admin groups, scope groups and scope tags. **Admin Group Access** then shows what each group ends up with.
+7. **Share it.** **Export Excel** makes a workbook, **Export Image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant, or updates it if it is already there.
 8. **Keep a copy.** **Backup and Import** saves everything to one file, and reads it back in on any PC.
 
 Everything is saved automatically as you go.
@@ -48,6 +48,8 @@ Everything is saved automatically as you go.
 **Start from a built-in role** — Open the arrow next to **New Role** and pick one of Microsoft's nine built-in roles (Help Desk Operator, Read Only Operator, and so on). You get an editable copy with the same permissions, ready to trim down.
 
 <p align="center"><img src="docs/screenshots/built-in-roles.png" width="720" alt="Picking one of Microsoft's nine built-in roles as a starting point"></p>
+
+**Windows 365 roles** — Custom roles for Cloud PCs are a separate kind of role in Intune, with permissions of their own. Choose **Windows 365 role** in the menu next to **New Role** to get Microsoft's list of 107. Everything else works the same way: checks, comparing, exports and creating the role in your tenant.
 
 **Describe and justify it** — Give each role a description, and add a note to any granted permission saying why the role needs it. Both travel with the summary and the Excel export, which makes change requests easier.
 
@@ -75,7 +77,11 @@ Everything is saved automatically as you go.
 
 ![The New filter, showing the two permissions Microsoft added since the role was last reviewed](docs/screenshots/whats-new.png)
 
-**Compare roles** — Pick two or more roles and see them side by side, with a switch to show only where they differ. The comparison can be saved as an image.
+**What an admin group can really do** — Roles are designed one at a time, but Intune adds up every role an admin holds. By default it also [merges permissions in the same category](https://learn.microsoft.com/intune/fundamentals/role-based-access-control/scope-tags#permission-behavior-across-role-assignments) and applies them under every scope tag involved, so a group that may only read apps at one site and manage them at another can manage them at both. **Admin Group Access** works this out from your planned assignments: what each group gets, where that is more than you planned, and which role it comes from. Pick several groups to see what someone in all of them can do. Intune's own report on this only covers roles that are already live.
+
+<p align="center"><img src="docs/screenshots/admin-group-access.png" width="720" alt="Admin Group Access: a group holding two roles gets to create, delete and update apps under a scope tag where it was planned to only read them"></p>
+
+**Compare roles** — Pick two or more roles and see them side by side, with a switch to show only where they differ. **Built-in role** adds one of Microsoft's, the closest match first, which is a quick way to find out whether you need a custom role at all. The comparison can be saved as an image.
 
 ![Three roles compared side by side, showing only the permissions where they differ](docs/screenshots/compare.png)
 
@@ -91,7 +97,7 @@ Everything is saved automatically as you go.
 
 **Undo instead of "Are you sure?"** — Deleting a role or folder happens straight away, with an **Undo** button in the notification that puts it back exactly where it was.
 
-**Export to Excel** — One workbook, one sheet per role, plus a summary sheet and a sheet of planned assignments. Selected permissions are highlighted green and carry their notes. Ready to share with your team or attach to a change request.
+**Export to Excel** — One workbook with a sheet per role, the planned assignments, what each admin group ends up with, what has changed in roles that are live in Intune, and a summary. Selected permissions are highlighted green and carry their notes, and every sheet can be filtered. Ready to share with your team or attach to a change request.
 
 **Export comparison image** — Generate a side-by-side PNG of all roles showing which permissions each one has selected. Useful for reviews and documentation.
 
@@ -101,13 +107,17 @@ Everything is saved automatically as you go.
 
 **Create the role in Intune** — **Create in Intune** writes a PowerShell script, or the JSON for Microsoft Graph, that creates the role for you. It can also bring in the roles that already exist in your tenant. Both need Intune's internal permission IDs, which the app learns once from your tenant; see [Working with your Intune tenant](#working-with-your-intune-tenant).
 
+**Update a role that is already live** — A role you import from Intune stays linked to the live one. Change it here, and the app lists what is different and writes a script that updates it. The script stops if somebody else has changed the role in the meantime, and asks before it saves anything.
+
+<p align="center"><img src="docs/screenshots/update-in-intune.png" width="720" alt="Update in Intune: the changes made to a role since it was imported, above the PowerShell script that applies them"></p>
+
 <p align="center"><img src="docs/screenshots/create-in-intune.png" width="720" alt="Create in Intune: a PowerShell script that creates the role, with the planned assignments listed as comments"></p>
 
 ### Everyday comforts
 
 **Resizable sidebar** — Drag the right edge of the sidebar to make the role column wider or narrower. Long role names and folder names display in full at whatever width you choose. The width is remembered between sessions; double-click the edge to reset it.
 
-**High-impact permission guardrail** — Permissions like *Wipe*, *Retire*, *Reset passcode*, *Delete* on managed devices, and both Remote Help *unattended control* permissions carry a **High impact** badge. When you grant one, the app asks you to confirm before it's added. If you're sure you want to keep moving fast, tick "Don't show this warning again in this window" and the prompt is suppressed for the rest of the session.
+**High-impact permission guardrail** — Permissions like *Wipe*, *Retire*, *Reset passcode*, *Delete* on managed devices, both Remote Help *unattended control* permissions, and those that delete or roll back a Cloud PC carry a **High impact** badge. When you grant one, the app asks you to confirm before it's added. If you're sure you want to keep moving fast, tick "Don't show this warning again in this window" and the prompt is suppressed for the rest of the session.
 
 <p align="center"><img src="docs/screenshots/destructive-warning.png" width="480" alt="The confirmation shown before a high-impact permission such as Wipe is added"></p>
 
@@ -131,11 +141,14 @@ Everything is vanilla HTML, CSS, and JavaScript. No frameworks, no build pipelin
 | `styles.css` | Full token-based theming (light + dark) |
 | `app.js` | All app logic — state, rendering, drag-and-drop |
 | `permissions.js` | All 53 Intune permission categories and descriptions |
+| `windows365-permissions.js` | The same for Windows 365 roles: 31 categories |
 | `built-in-roles.js` | Microsoft's nine built-in roles, used as starting points |
 | `assignments.js` | The Assignments tab |
 | `checks.js` | The sanity checks and their rules |
 | `review.js` | Summary, built-in role picker, compare view, "who has a permission?" |
-| `data.js` | Backup and restore, and the Intune export and import |
+| `access.js` | What an admin group can do, once all its roles are added up |
+| `intune.js` | Reading roles exported from Intune, and writing the scripts that create or update them |
+| `data.js` | Backup and restore, and bringing files in |
 | `export-excel.js` | Excel export via SheetJS |
 | `export-image.js` | Comparison PNG via html2canvas |
 | `vendor/` | SheetJS and html2canvas, bundled so everything works offline |
@@ -144,6 +157,17 @@ Everything is vanilla HTML, CSS, and JavaScript. No frameworks, no build pipelin
 The only dependencies are SheetJS and html2canvas. Both are checked in under `vendor/` (versions, licenses and checksums are in `vendor/README.md`), so nothing is loaded from a CDN and exports work offline.
 
 The screenshots on this page are taken from made-up sample roles by `scripts/readme-screenshots.js`. After changing the UI, run it again to retake them all (it needs [Playwright](https://playwright.dev/) with Chromium).
+
+---
+
+To run the tests (Node.js 22 or newer, nothing to install):
+
+```
+node scripts/logic-test.js         # importing, merging, updating, exports
+node scripts/powershell-test.js    # runs the generated scripts against a stand-in for Microsoft Graph
+```
+
+The second one uses whichever PowerShell it finds. GitHub Actions runs both on every push, with Windows PowerShell 5.1 as well as PowerShell 7.
 
 ---
 
@@ -190,6 +214,8 @@ Permission names and descriptions are Microsoft's wording, so what you see here 
 
 If Microsoft adds new permissions in a future update, edit `permissions.js` to add them — the rest of the app picks them up automatically. Give each new one an `added: "YYYY-MM-DD"` date and move `CATALOG_DATE` forward, and existing roles will flag it as **New** for review. If Microsoft renames one, add it to `PERMISSION_RENAMES` at the bottom of the same file: roles saved under the old name are carried over to the new one the next time the app loads.
 
+The Windows 365 list in `windows365-permissions.js` comes from Microsoft's [Windows 365 role reference](https://learn.microsoft.com/windows-365/enterprise/role-based-access) (last synced December 2026: 107 permissions across 31 categories) and is kept up to date the same way.
+
 The built-in roles in `built-in-roles.js` come from Microsoft's [built-in role permissions](https://learn.microsoft.com/intune/fundamentals/role-based-access-control/ref-built-in-roles) reference.
 
 ---
@@ -207,10 +233,28 @@ Intune identifies every permission by an internal ID, and Microsoft doesn't publ
 
 2. In the app, open **Backup and Import** and choose the file, or paste the text. The app matches each entry to its permission by name and tells you how many it matched.
 
-From then on:
+From then on, **Create in Intune** on any role gives you a PowerShell script or Graph JSON. The script creates the role definition, unless a role of that name already exists. Assignments are still made in the admin center, and your planned ones are listed in the script as comments.
 
-- **Create in Intune** on any role gives you a PowerShell script or Graph JSON. The script creates the role definition; assignments are still made in the admin center, and your planned ones are listed in the script as comments.
-- To **import existing roles**, export `https://graph.microsoft.com/beta/deviceManagement/roleDefinitions` the same way and bring that file in. You choose which roles to import; they arrive in an "Imported from Intune" folder.
+### Importing and updating roles
+
+Export `https://graph.microsoft.com/beta/deviceManagement/roleDefinitions` the same way and bring that file in. You choose which roles to import. New ones arrive in an "Imported from Intune" folder. One with the same name as a role you designed in the app is linked to it instead of being added a second time.
+
+A linked role shows **In Intune** under its name, or the number of **changes** made since the import. **Update in Intune** then writes a script that:
+
+1. checks that the live role is still as you imported it, and stops if somebody has changed it since,
+2. lists the changes and asks before saving them,
+3. reads the role back to make sure they arrived, and
+4. offers to save a fresh export, for you to bring back into the app.
+
+Importing a role again brings it up to date: what changed in Intune comes in, and what you changed in the app is kept. If a role has permissions the app doesn't list, they are named, kept, and sent along with every update.
+
+### Multi Admin Approval
+
+If role changes need a second administrator's approval in your tenant, the script asks for a reason, sends the request and waits. Another administrator approves it in the admin center under **Tenant administration → Multi Admin Approval → Received requests**, and the script finishes the change. You can also close it, run it again later, and enter the request ID it gave you.
+
+### Windows 365 roles
+
+These need no permission IDs from your tenant to get started: Microsoft documents their pattern. To import existing ones, export `https://graph.microsoft.com/beta/roleManagement/cloudPC/roleDefinitions`. That also teaches the app the exact IDs your tenant uses, and brings in Microsoft's own *Cloud PC Administrator* and *Cloud PC Reader* as starting points.
 
 Nothing is sent anywhere by the app itself. It stays offline: you run the Graph requests, and you run the script.
 

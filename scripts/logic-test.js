@@ -324,6 +324,15 @@ test('an assignment without scope tags reaches everything', () => {
   assert.strictEqual(g.mixed, true);
 });
 
+test('merging that only lets a group see more is a note, not a warning', () => {
+  const level = more => loadApp().run(extra => {
+    const role = (name, permissions, tag) => makeRole({ name, permissions: new Set(permissions), assignments: [makeAssignment({ name, adminGroups: ['G'], scopeGroups: ['U'], scopeTags: [tag] })] });
+    roles = [role('A', ['Managed devices||Read'], 'X'), role('B', ['Managed devices||Read', extra], 'Y')];
+    return runChecks(roles[0], roles).find(f => f.group).level;
+  }, more);
+  assert.deepStrictEqual([level('Managed devices||View reports'), level('Managed devices||Update')], ['info', 'warn']);
+});
+
 test('Windows 365 permissions are never claimed to merge', () => {
   const [g] = access(['A', ['Windows 365: CloudPCs||Read'], ['G'], ['X'], 'windows365'], ['B', ['Windows 365: CloudPCs||Restore'], ['G'], ['Y'], 'windows365']);
   assert.deepStrictEqual(g.extras, []);

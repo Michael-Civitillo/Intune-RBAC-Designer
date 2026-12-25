@@ -256,6 +256,32 @@ function sampleData(PERMISSIONS_DATA, CATALOG_DATE) {
   await shootDialog(page, 'create-in-intune');
   await page.keyboard.press('Escape');
 
+  // ── What a group ends up with ──
+  await page.locator('#btn-access').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await shootDialog(page, 'admin-group-access');
+  await page.keyboard.press('Escape');
+
+  // ── A role that is live in Intune, edited since it was imported ──
+  await page.evaluate(() => {
+    const role = roles.find(r => r.id === 'winadmin');
+    importRoleDefinitions(readRoleDefinitions({ value: [{
+      id: 'c56d53a2-73d0-4502-b6bd-4a9d3dba28d5', displayName: role.name, description: role.description, isBuiltIn: false,
+      rolePermissions: [{ resourceActions: [{ allowedResourceActions: [...role.permissions].map(key => graphIds.ids[key]) }] }],
+    }] }));
+    const live = getActiveRole();
+    live.permissions.delete(permKey('Remote tasks', 'Wipe'));
+    live.permissions.add(permKey('Remote tasks', 'Retire'));
+    live.permissions.add(permKey('Managed devices', 'Query'));
+    saveState();
+    render();
+  });
+  await page.locator('#toast.show').waitFor();
+  await page.evaluate(() => hideToast());
+  await page.locator('#btn-intune').click();
+  await shootDialog(page, 'update-in-intune');
+  await page.keyboard.press('Escape');
+
   // ── High-impact confirmation ──
   await openRole(page, 'tier1');
   await showCategory(page, 'Remote tasks');
