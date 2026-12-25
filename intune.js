@@ -91,7 +91,12 @@ function loadGraphIds() {
   });
 }
 
-function saveGraphIds() { persistOrWarn(GRAPH_IDS_KEY, JSON.stringify(graphIds)); }
+// Returns whether that worked. If not, it is tried again with the next save of the roles.
+let idsUnsaved = false;
+function saveGraphIds() {
+  idsUnsaved = !persist(GRAPH_IDS_KEY, JSON.stringify(graphIds));
+  return !idsUnsaved;
+}
 
 // How many of Intune's permissions have a known ID
 function graphIdCount() {

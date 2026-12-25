@@ -91,8 +91,10 @@ function undoable(change) {
       return [...back, ...kept.filter(x => !back.includes(x))];
     };
     roles  = takeBack(roles, before.roles, after.roles);
-    // A folder that came with the change stays if something has been put in it since
-    groups = takeBack(groups, before.groups, after.groups, g => roles.some(r => r.groupId === g.id));
+    // A folder that came with the change stays if something has been put in it since. (One from a
+    // backup made here has the ID of a folder that is coming back, and isn't needed for that.)
+    groups = takeBack(groups, before.groups, after.groups,
+      g => !before.groups.some(b => b.id === g.id) && roles.some(r => r.groupId === g.id));
     roles.forEach(r => { if (!groups.some(g => g.id === r.groupId)) r.groupId = null; });
     // Back to the role that was open, unless another has been opened since
     if (activeRoleId === after.active || !getActiveRole()) activeRoleId = (roles.find(r => r.id === before.active) || roles[0])?.id || null;
@@ -221,10 +223,11 @@ function openDataDialog() {
     const found = Object.keys(read.ids).length;
     if (!found) { say("That looks like Intune's permission list, but none of its entries matched a permission this app knows.", 'error'); return; }
     graphIds = { ids: { ...graphIds.ids, ...read.ids }, others: { ...graphIds.others, ...read.others }, loadedAt: new Date().toISOString(), source };
-    saveGraphIds();
+    const kept = saveGraphIds();
     if (recogniseUnlisted()) render();
     drawGraphStatus();
     say(`<strong>Permission IDs loaded.</strong> Matched ${found} of the ${asList(data).length} entries in the file.
+      ${kept ? '' : ' They couldn\'t be saved, because the storage this app may use on this PC is full, so they are gone when you close this window.'}
       ${read.incomplete ? ' The file says more pages follow; load those too to get the rest.' : ''}
       You can now use <em>Create in Intune</em> on any role, or bring in a roleDefinitions export.`, 'ok');
   }

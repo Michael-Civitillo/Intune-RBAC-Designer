@@ -88,14 +88,32 @@ test('a save the browser refuses breaks nothing, and is known about', () => {
     localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
     roles[0].name = 'B'; saveState();
     graphIds.ids['Mobile apps||Read'] = 'M_Read'; saveGraphIds();
-    const during = [...unsaved];
+    const during = [saveProblem, idsUnsaved];
     followOtherWindow();       // what is stored is older than what is here
     const kept = [roles[0].name, graphIds.ids['Mobile apps||Read']];
     localStorage.setItem = real;
-    saveState(); saveGraphIds();
-    return { during, kept, after: [...unsaved], stored: JSON.parse(localStorage.getItem(STORAGE_KEY)).roles[0].name };
+    saveState();
+    return { during, kept, after: [saveProblem, idsUnsaved], stored: [JSON.parse(localStorage.getItem(STORAGE_KEY)).roles[0].name, JSON.parse(localStorage.getItem(GRAPH_IDS_KEY)).ids] };
   });
-  assert.deepStrictEqual(r, { during: ['intuneRbacRoles', 'intuneRbacGraphIds'], kept: ['B', 'M_Read'], after: [], stored: 'B' });
+  assert.deepStrictEqual(r, { during: ['full', true], kept: ['B', 'M_Read'], after: ['', false], stored: ['B', { 'Mobile apps||Read': 'M_Read' }] });
+});
+
+test('a window never saves over something it hasn\'t seen', () => {
+  const app = loadApp();
+  const r = app.run(() => {
+    roles.push(makeRole({ id: 'a', name: 'A' })); saveState();
+    const real = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    roles[0].name = 'Changed here'; saveState();
+    localStorage.setItem = real;
+    // Meanwhile there is room again, and another window makes use of it
+    const other = JSON.parse(localStorage.getItem(STORAGE_KEY)); other.roles.push({ id: 'b', name: 'From the other window', permissions: [] });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(other));
+    followOtherWindow();
+    roles[0].description = 'More'; saveState();
+    return { problem: saveProblem, here: roles.map(r => r.name), stored: JSON.parse(localStorage.getItem(STORAGE_KEY)).roles.map(r => r.name) };
+  });
+  assert.deepStrictEqual(r, { problem: 'overtaken', here: ['Changed here'], stored: ['A', 'From the other window'] });
 });
 
 test('saved permission IDs follow a permission that was renamed', () => {
@@ -298,6 +316,11 @@ test('undo takes back an import or a restore, and nothing done since', () => {
   // An edit to a role the import didn't touch, and a role moved into a folder that came with it
   assert.deepStrictEqual(withUndo(importing, "() => { const two = roles.find(r => r.id === 'two'); two.description = 'since'; two.groupId = groups.find(g => g.name === IMPORT_FOLDER).id; }"),
     { roles: ['One: before', 'Two: since'], folders: ['Mine', 'Imported from Intune'], active: 'Two' });
+  // A backup made by this app has the same roles and folders in it, under the same IDs
+  const own = "() => { const file = JSON.parse(JSON.stringify(buildBackup())); restoreBackup(readBackup(file), 'replace'); }";
+  assert.deepStrictEqual(withUndo(own, nothing), before);
+  assert.deepStrictEqual(withUndo(own, "() => { roles.push(makeRole({ id: 'since', name: 'Made since', groupId: groups[0].id })); }"),
+    { roles: [...before.roles, 'Made since: '], folders: ['Mine'], active: 'Two' });
   // A folder that is gone again leaves its role without one, not lost
   assert.strictEqual(app.run(() => roles.every(r => !r.groupId || groups.some(g => g.id === r.groupId))), true);
 });

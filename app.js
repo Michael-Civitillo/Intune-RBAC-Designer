@@ -315,26 +315,37 @@ function persist(key, text) {
   try { localStorage.setItem(key, text); return true; } catch { return false; }
 }
 
-// The same for what the user would miss. Until it works again, a bar across the top says that
-// changes aren't being saved.
-const unsaved = new Set();
-function persistOrWarn(key, text) {
-  const saved = persist(key, text);
-  if (saved) unsaved.delete(key); else unsaved.add(key);
+// Why the roles can't be saved right now, if they can't. A bar across the top says so until they can.
+let saveProblem = '';
+const SAVE_PROBLEMS = {
+  full: 'The storage this app may use on this PC is full. Save a backup file before you close this window, or they will be lost.',
+  overtaken: 'Another window of this app has changed your roles in the meantime. Save a backup file here, reload this page, and bring the file back in.',
+};
+function setSaveProblem(problem) {
+  saveProblem = problem;
   const bar = document.getElementById('save-problem');
-  if (bar) bar.hidden = unsaved.size === 0;
-  return saved;
+  if (!bar) return;
+  bar.hidden = !problem;
+  document.getElementById('save-problem-text').textContent = SAVE_PROBLEMS[problem] || '';
 }
 
 function saveState() {
   savedCount++;
+  // Never over something this window hasn't seen. It follows what other windows save, but can't
+  // while it has changes of its own that were refused.
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (stored !== null && stored !== savedText) { setSaveProblem('overtaken'); return; }
+
   const data = {
     version: SAVE_VERSION,
     groups,
     roles: roles.map(serializeRole),
   };
   const text = JSON.stringify(data);
-  if (persistOrWarn(STORAGE_KEY, text)) savedText = text;
+  if (!persist(STORAGE_KEY, text)) { setSaveProblem('full'); return; }
+  savedText = text;
+  setSaveProblem('');
+  if (idsUnsaved) saveGraphIds();   // there is room again, it seems
 }
 
 // Set when saved data could not be read in full; shown to the user once the app is up
@@ -350,10 +361,10 @@ function keepUnreadable(raw) { return persist(UNREADABLE_KEY, raw); }
 // it, so a tab that didn't take over what the other one saved would undo it with its next save.
 // Everything done here is saved as it happens, so there is nothing in this copy to lose.
 function followOtherWindow() {
-  if (!unsaved.has(GRAPH_IDS_KEY)) loadGraphIds();
+  if (!idsUnsaved) loadGraphIds();
   const raw = localStorage.getItem(STORAGE_KEY);
   // Nothing there means that the site's data was cleared. What is in this window may be all there is.
-  if (raw === null || raw === savedText || unsaved.has(STORAGE_KEY)) return;
+  if (raw === null || raw === savedText || saveProblem) return;
   const active = activeRoleId;
   // All of these may be about a role as it was
   document.getElementById('destructive-cancel')?.click();
