@@ -485,7 +485,7 @@ function showToast(msg, type = '', action = null) {
     const btn = document.createElement('button');
     btn.className = 'toast-action';
     btn.textContent = action.label;
-    btn.addEventListener('click', () => { hideToast(); action.onClick(); refreshDialog(); });
+    btn.addEventListener('click', () => { hideToast(); action.onClick(); if (action.label === 'Undo') refreshDialog(); });
     toast.appendChild(btn);
   }
 
@@ -924,6 +924,7 @@ function startRenameGroup(id) {
   input.select();
   scrollListTo(header);
 
+  // Changes nothing but this header: whatever was clicked to get out of the box stays where it is
   let done = false;
   function commit(byKeyboard) {
     if (done) return;
@@ -931,10 +932,10 @@ function startRenameGroup(id) {
     group.name = input.value.trim() || original;
     saveState();
     refreshGroupSelect();
-    afterPress(() => {
-      if (input.isConnected) renderSidebar();   // unless the click has seen to that
-      if (byKeyboard) focusGroup(id);
-    });
+    header.classList.remove('renaming');
+    input.remove();
+    labelGroup(header, group);
+    if (byKeyboard) focusGroup(id);
   }
 
   input.addEventListener('click', e => e.stopPropagation());
@@ -943,6 +944,18 @@ function startRenameGroup(id) {
     if (e.key === 'Escape') { e.stopPropagation(); input.value = original; commit(true); }
   });
   input.addEventListener('blur', () => commit(false));
+}
+
+// Puts a folder's name wherever its header shows or says it
+function labelGroup(header, group) {
+  const name  = header.querySelector('.group-name');
+  const count = roles.filter(r => r.groupId === group.id).length;
+  name.textContent = group.name;
+  name.title       = `${group.name} (double-click to rename)`;
+  Object.entries({
+    '.group-toggle': `${group.name}, ${plural(count, 'role', 'roles')}`,
+    '.group-add-btn': `Add role to ${group.name}`, '.group-rename-btn': `Rename ${group.name}`, '.group-delete-btn': `Delete ${group.name}`,
+  }).forEach(([part, label]) => header.querySelector(part).setAttribute('aria-label', label));
 }
 
 // The list is rebuilt whenever a folder changes; this puts the keyboard back on the folder
@@ -1667,18 +1680,19 @@ function renderSidebar() {
     const header = document.createElement('div');
     header.className = 'group-header';
     header.innerHTML = `
-      <button class="group-toggle" aria-expanded="${!group.collapsed}" aria-label="${escAttr(group.name)}, ${plural(groupRoles.length, 'role', 'roles')}">
+      <button class="group-toggle" aria-expanded="${!group.collapsed}">
         ${icon(ICON.chevron, 13, 'class="group-chevron" stroke-width="2.5"')}
         ${FOLDER_ICON(14, 'group-folder-icon')}
-        <span class="group-name" title="${escAttr(group.name)} (double-click to rename)">${escHtml(group.name)}</span>
+        <span class="group-name"></span>
       </button>
       <span class="group-count" aria-hidden="true">${groupRoles.length}</span>
       <div class="group-actions">
-        <button class="group-add-btn" title="Add role to this folder" aria-label="Add role to ${escAttr(group.name)}">${icon(ICON.plus, 13, 'stroke-width="2.4"')}</button>
-        <button class="group-rename-btn" title="Rename folder" aria-label="Rename ${escAttr(group.name)}">${icon(ICON.pencil, 12)}</button>
-        <button class="group-delete-btn" title="Delete folder" aria-label="Delete ${escAttr(group.name)}">${icon(ICON.trash, 12)}</button>
+        <button class="group-add-btn" title="Add role to this folder">${icon(ICON.plus, 13, 'stroke-width="2.4"')}</button>
+        <button class="group-rename-btn" title="Rename folder">${icon(ICON.pencil, 12)}</button>
+        <button class="group-delete-btn" title="Delete folder">${icon(ICON.trash, 12)}</button>
       </div>
     `;
+    labelGroup(header, group);
 
     // Collapse toggle (click anywhere on header except action buttons)
     header.addEventListener('click', e => {
@@ -1792,6 +1806,10 @@ function autoGrow(textarea) {
 function renderMainPanel() {
   const panel = document.getElementById('main-panel');
   const role  = getActiveRole();
+
+  // In a short window the panel scrolls as a whole (see styles.css). Another role starts at the top.
+  if (panel.dataset.shows !== (role?.id || '')) panel.scrollTop = 0;
+  panel.dataset.shows = role?.id || '';
 
   if (!role) { renderEmptyState(panel); return; }
 

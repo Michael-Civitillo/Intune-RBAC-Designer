@@ -66,13 +66,14 @@ jobs:
             exit 1
           fi
           if [[ -n "$version" ]]; then
-            if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            exes=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(endswith(".exe"))] | length' 2> /dev/null || true)
+            if [[ "$exes" =~ ^[1-9] ]]; then
               echo "::error::$version has been released already. Choose another version number."
               exit 1
             fi
             tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$version" --jq .sha 2> /dev/null || true)
-            if [[ -n "$REQUESTED" && "$tagged" =~ ^[0-9a-f]{40}$ && "$tagged" != "$GITHUB_SHA" ]]; then
-              echo "::error::There is a tag v$version already, and it is for another commit. Choose another version number, or delete the tag."
+            if [[ "$tagged" =~ ^[0-9a-f]{40}$ && "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "::error::The tag v$version is for another commit than this one. Choose another version number, or delete the tag."
               exit 1
             fi
           fi
@@ -195,20 +196,31 @@ jobs:
 
           # A version like 1.2.0-beta.1 is for trying out. Marked as a pre-release it doesn't become
           # the latest release, which is where the README sends everybody.
-          kind=--prerelease=false
-          if [[ "$VERSION" == *-* ]]; then kind=--prerelease; fi
+          kind=()
+          if [[ "$VERSION" == *-* ]]; then kind=(--prerelease); fi
 
-          draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null || true)
-          if [[ "$draft" == false ]]; then
+          # The tag may have been moved while this was being built
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2> /dev/null || true)
+          if [[ "$tagged" =~ ^[0-9a-f]{40}$ && "$tagged" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag $tag is for another commit than the one this was built from. Nothing was published."
+            exit 1
+          fi
+
+          there=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq 'if .isDraft then "draft" elif any(.assets[]; .name | endswith(".exe")) then "released" else "empty" end' 2> /dev/null || true)
+          if [[ "$there" == released ]]; then
             echo "::error::$VERSION has been released already. Nothing was changed."
             exit 1
-          elif [[ "$draft" == true ]]; then
-            # Drafted on github.com, or left behind by a run that was stopped: fill it, then publish it
+          elif [[ -n "$there" ]]; then
+            # Drafted or published on github.com without the exe, or left behind by a run that was
+            # stopped. What the maintainer has set for it there stays.
             gh release upload "$tag" release/*.exe release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft=false "$kind"
+            if [[ "$there" == draft ]]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft=false "${kind[@]}"
+            fi
           else
             # Creates the tag at this commit if it does not exist yet
-            gh release create "$tag" release/*.exe release/SHA256SUMS.txt "$kind" \
+            gh release create "$tag" release/*.exe release/SHA256SUMS.txt "${kind[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Intune RBAC Designer ${VERSION}" \

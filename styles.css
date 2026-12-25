@@ -1587,7 +1587,7 @@ kbd {
 .modal-overlay.open .modal { transform: none; }
 .modal-lg { max-width: 860px; }
 .modal-xl { max-width: min(1240px, 100%); height: 90vh; max-height: 90vh; }
-.modal-xl .modal-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 16px; }
+.modal-xl .modal-body { display: flex; flex-direction: column; overflow: hidden auto; padding-bottom: 16px; }
 
 .modal-header {
   display: flex;
@@ -2155,7 +2155,9 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .template-meta { margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--accent-text); }
 
 /* Compare roles */
-#compare-root { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+/* The table scrolls inside the dialog. Where there is no room for that, the dialog scrolls (see .main-panel). */
+#compare-root { flex: 1; min-height: 280px; display: flex; flex-direction: column; gap: 12px; }
+#compare-root .compare-table-wrap { min-height: 140px; }
 .compare-controls { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; }
 /* The padding is room for the focus outline, which the scrolling box would otherwise cut off.
    Where there are too many chips, half a row shows that there is more to scroll to. */

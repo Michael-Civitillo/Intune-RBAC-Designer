@@ -63,7 +63,7 @@ function startGraph({ intune = [], windows365 = [], approval = null, approved = 
       // Only the stand-in for the module says what was granted
       const granted = req.headers['x-granted-scopes'], needs = NEEDS[service][req.method === 'GET' ? 'read' : 'change'];
       if (granted !== undefined && !needs.some(scope => granted.split(' ').includes(scope))) return fail(403, `Insufficient privileges to ${req.method} ${service} roles with: ${granted}`);
-      if (deaf && req.method === 'GET' && log.length) return fail(503, 'Service unavailable');
+      if (deaf && req.method === 'GET' && log.length) return fail(500, 'Something went wrong');   // not a 503: the real module would keep trying
 
       if (req.method === 'GET') {
         if (id) return store.has(id) ? send(200, store.get(id)) : fail(404, 'Resource not found');
@@ -209,7 +209,7 @@ const tests = {
     a.run(() => { roles.push(makeRole({ name: 'Cloud', service: 'windows365', permissions: new Set(['Windows 365: CloudPCs||Read']) })); });
     const graph = await startGraph({ intune: [LIVE], deaf: true });
     const { out } = await run(ps, a.run(() => buildPowerShell([rolePlan(roles[0])])), graph, ['y', 'y']);
-    assert.match(out, /App team: Intune accepted the change, but it couldn't be read back to check it: Graph answered 503\. Service unavailable/, out);
+    assert.match(out, /App team: Intune accepted the change, but it couldn't be read back to check it: Graph answered 500\. Something went wrong/, out);
     assert.match(out, /The file couldn't be saved: .* The changes to your roles are not affected\./, out);
     assert.deepStrictEqual(allowed(graph.roles('intune')[0]), WANTED);
     graph.stop();

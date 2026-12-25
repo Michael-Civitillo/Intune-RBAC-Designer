@@ -322,6 +322,16 @@ test('what Microsoft says goes together is asked for, and only what is missing',
   assert.deepStrictEqual(findings(['Managed devices||Set primary user', 'Managed devices||Read']), { 'needs:set-primary-user': ['Managed devices||Update'] });
 });
 
+test('two roles of the same name are pointed out, however they are written', () => {
+  const found = names => loadApp().run(names => {
+    roles = names.map(name => makeRole({ name }));
+    return runChecks(roles[0], roles).map(f => f.id).filter(id => id.startsWith('name'));
+  }, names);
+  assert.deepStrictEqual(found(['Desk', 'Other', ' desk ']), ['name-duplicate']);
+  assert.deepStrictEqual(found(['Desk', 'Other']), []);
+  assert.deepStrictEqual(found([' ', ' ']), ['name-missing']);
+});
+
 test('an assignment without scope tags is pointed out where others have them', () => {
   const found = (...plans) => loadApp().run(plans => {
     roles = plans.map(([admins, tags], i) => makeRole({ name: `R${i}`, permissions: new Set(['Mobile apps||Read']), assignments: [makeAssignment({ name: `A${i}`, adminGroups: admins, scopeGroups: ['x'], scopeTags: tags })] }));
@@ -790,6 +800,24 @@ test('undoing a restore brings back assignments, and keeps what was done to them
   assert.deepStrictEqual(r, [['kept', '', ''], ['edited', 'SG-One,SG-Two', 'why'], ['only-here', '', ''], ['new', '', '']]);
 });
 
+test('undo never leaves a role in a folder that is gone', () => {
+  const app = appWithIds();
+  const r = app.run(() => {
+    groups = [{ id: 'g', name: 'Old', collapsed: false }];
+    roles = [makeRole({ id: 'a', name: 'A', groupId: 'g' })];
+    const file = JSON.parse(JSON.stringify(buildBackup()));
+    file.groups = [{ id: 'h', name: 'New' }]; file.roles[0].groupId = 'h';
+    restoreBackup(readBackup(file), 'replace');
+    const undo = lastToast.action.onClick;
+    // Since then, another role has been put in the folder that came with the backup, and taken out again
+    roles.push(makeRole({ id: 'b', name: 'B', groupId: 'h' })); roles[1].groupId = null;
+    groups = groups.filter(g => g.id !== 'h'); roles[0].groupId = null;
+    undo();
+    return { groups: groups.map(g => g.name), roles: roles.map(x => [x.name, x.groupId]) };
+  });
+  assert.deepStrictEqual(r, { groups: ['Old'], roles: [['A', null], ['B', null]] });
+});
+
 test('undo takes back what an import brought in, even if IDs were loaded in between', () => {
   const app = appWithIds();
   const key = 'Mobile apps||Delete', id = APPS('Delete');
@@ -1118,6 +1146,20 @@ test('nothing is merged across categories, one shared tag, or different groups',
   assert.deepStrictEqual(none(access(['A', apps('Read'), ['G'], ['X']], ['B', ['Filters||Delete'], ['G'], ['Y']])), []);
   assert.deepStrictEqual(none(access(['A', apps('Read'), ['G'], ['X']], ['B', apps('Delete'), ['G'], ['x']])), []);
   assert.deepStrictEqual(none(access(['A', apps('Read'), ['G'], ['X']], ['B', apps('Delete'), ['H'], ['Y']])), []);
+});
+
+test('what a group gets follows every edit, with "everywhere" after its tags', () => {
+  const r = loadApp().run(() => {
+    const plan = (...tags) => makeAssignment({ adminGroups: ['G'], scopeGroups: ['x'], scopeTags: tags });
+    roles = [makeRole({ name: 'A', permissions: new Set(['Mobile apps||Read']), assignments: [plan(), plan('HQ', 'Branch')] })];
+    saveState();
+    const look = () => analyseGroups(roles).map(g => [g.group.name, g.tags.map(t => t.name), g.cells.size]);
+    const first = look();
+    roles[0].permissions.add('Mobile apps||Delete'); roles[0].assignments[1].adminGroups = ['H'];
+    saveState();
+    return [first, look()];
+  });
+  assert.deepStrictEqual(r, [[['G', ['HQ', 'Branch', 'Everywhere'], 1]], [['G', ['Everywhere'], 2], ['H', ['HQ', 'Branch'], 2]]]);
 });
 
 test('an assignment without scope tags reaches everything', () => {

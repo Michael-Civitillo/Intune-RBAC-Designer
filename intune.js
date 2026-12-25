@@ -736,12 +736,17 @@ function Wait-Approval($RequestId) {
 # a problem with reading must not look as if it hadn't.
 function Confirm-Saved($Uri, $Body) {
     $wanted = $Body | ConvertFrom-Json
+    $errors = 0
     foreach ($attempt in 1..5) {
         $outcome = "doesn't show all of it yet."
         try {
             $now = Read-Graph $Uri
             if ($now -and -not (Compare-Role $wanted $now)) { Write-Host '  Saved, and checked.' -ForegroundColor Green; return }
-        } catch { $outcome = "it couldn't be read back to check it: $($_.Exception.Message)" }
+        } catch {
+            $outcome = "it couldn't be read back to check it: $($_.Exception.Message)"
+            # The Graph module has tried a few times itself by now
+            if (++$errors -ge 2) { break }
+        }
         Start-Sleep -Seconds 3
     }
     Write-Warning "$($wanted.displayName): Intune accepted the change, but $outcome Look at the role in the admin center."
@@ -844,7 +849,8 @@ function changesHtml(changes) {
   }).join('')}</ul>`;
 }
 
-function openIntuneExportDialog(role) {
+// `set` has what was set in it before, for showing it again
+function openIntuneExportDialog(role, set = {}) {
   if (role.service === 'intune' && !role.live && !graphIdCount()) {
     const dialog = openDialog({
       eyebrow: 'Create in Intune',
@@ -860,16 +866,13 @@ function openIntuneExportDialog(role) {
     return;
   }
 
-  let format = 'powershell';
-  let everyRole = false;
-  let asNew = false;
-  let newName = roleTitle(role);
+  let { format = 'powershell', everyRole = false, asNew = false, newName = roleTitle(role) } = set;
   let text = '';
   const dialog = openDialog({
     eyebrow: role.live ? 'Update in Intune' : 'Create in Intune',
     title: role.name || 'Unnamed role',
     size: 'lg modal-script',
-    refresh: refreshFor(role, openIntuneExportDialog),
+    refresh: refreshFor(role, now => openIntuneExportDialog(now, { format, everyRole, asNew, ...(newName === roleTitle(role) ? {} : { newName }) })),
     body: '<div id="intune-root"></div>',
     footer: '<button class="btn btn-secondary" data-close>Close</button>',
   });
@@ -877,6 +880,9 @@ function openIntuneExportDialog(role) {
   // Without IDs an Intune role would be created empty, so those can't take part yet
   const canSend = r => r.service !== 'intune' || r.live || graphIdCount() > 0;
   const sendable = roles.filter(canSend);
+  // What was set before may have no switch any more
+  everyRole = everyRole && sendable.length > 1;
+  asNew     = asNew && !!role.live;
 
   const some = (list, name) => `${escHtml(list.slice(0, 6).map(name).join('; '))}${list.length > 6 ? ` and ${list.length - 6} more` : ''}`;
   const makePlans = () => (everyRole ? sendable.map(r => rolePlan(r)) : [rolePlan(role, { asNew, name: newName })]);
