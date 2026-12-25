@@ -84,7 +84,8 @@ function splitKey(key) { const at = key.indexOf('||'); return { category: key.sl
 function uid() { return Math.random().toString(36).slice(2, 10); }
 
 function initials(name) {
-  return (name || '?').split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+  const first = word => [...word][0] || '';   // by character: an emoji is stored as two halves
+  return (name || '?').split(/\s+/).slice(0, 2).map(first).join('').toUpperCase() || '?';
 }
 
 // Stable accent colour per role, so roles are easy to tell apart at a glance
@@ -119,8 +120,25 @@ function highlight(text, query) {
   return out + escHtml(text.slice(from));
 }
 
+// A box to tick isn't one to type in
 function isTypingTarget(el) {
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  return !!el?.matches?.('input:not([type="checkbox"]), textarea, select');
+}
+
+// Some boxes are redrawn when they are left. If a mouse press is what left them, that waits until the
+// click is over: it would move or replace what is being clicked, and the click would never arrive.
+let pressing = false;
+const PRESS_ENDS = ['mouseup', 'dragend', 'pointercancel', 'keydown'];
+document.addEventListener('mousedown', () => { pressing = true; }, true);
+PRESS_ENDS.forEach(type => document.addEventListener(type, () => { pressing = false; }, true));
+
+function afterPress(draw) {
+  if (!pressing) { draw(); return; }
+  const over = () => {
+    PRESS_ENDS.forEach(type => document.removeEventListener(type, over, true));
+    setTimeout(draw, 0);   // the click itself comes right after the mouse button is let go
+  };
+  PRESS_ENDS.forEach(type => document.addEventListener(type, over, true));
 }
 
 // Accepts a plain date ('2026-11-12') or a full timestamp, and shows it in local time
@@ -467,7 +485,7 @@ function showToast(msg, type = '', action = null) {
     const btn = document.createElement('button');
     btn.className = 'toast-action';
     btn.textContent = action.label;
-    btn.addEventListener('click', () => { hideToast(); action.onClick(); });
+    btn.addEventListener('click', () => { hideToast(); action.onClick(); refreshDialog(); });
     toast.appendChild(btn);
   }
 
@@ -570,6 +588,7 @@ document.addEventListener('mouseover', e => {
 // One reusable dialog. `body` and `footer` are HTML strings; anything carrying `data-close`
 // closes it. Returns the elements so the caller can wire up its own controls.
 let dialogOnClose = null;
+let dialogRefresh = null;   // shows the same again, after an Undo has changed what it is about
 let dialogOpener  = null;   // what had the keyboard when the dialog opened; gets it back on close
 
 // Focuses `el` if it can take focus right now (it may have been redrawn away or hidden)
@@ -579,7 +598,7 @@ function focusIfPossible(el) {
   return document.activeElement === el;
 }
 
-function openDialog({ eyebrow = '', title, body = '', footer = '', size = 'md', onClose = null }) {
+function openDialog({ eyebrow = '', title, body = '', footer = '', size = 'md', onClose = null, refresh = null }) {
   closeMenu();
   const overlay = document.getElementById('dialog');
   const box     = document.getElementById('dialog-box');
@@ -605,6 +624,7 @@ function openDialog({ eyebrow = '', title, body = '', footer = '', size = 'md', 
 
   box.className = `modal modal-${size}`;
   dialogOnClose = onClose;
+  dialogRefresh = refresh;
   overlay.classList.add('open');
   setBackgroundInert(true);
   // Reading starts at the top: the arrow keys scroll the dialog, and Tab goes to its first control
@@ -621,10 +641,27 @@ function closeDialog() {
   const done   = dialogOnClose;
   const opener = dialogOpener;
   dialogOnClose = null;
+  dialogRefresh = null;
   dialogOpener  = null;
   if (done) done();
   focusIfPossible(opener);
   placeToast();
+}
+
+// An Undo can be pressed while a dialog is open, and what it brings back belongs in there too
+function refreshDialog() {
+  if (!isDialogOpen() || !dialogRefresh) return;
+  const { scrollTop } = document.getElementById('dialog-body');
+  dialogRefresh();
+  document.getElementById('dialog-body').scrollTop = scrollTop;
+}
+
+// For a dialog about one role, which an Undo may have replaced or taken away
+function refreshFor(role, open) {
+  return () => {
+    const now = roles.find(r => r.id === role.id);
+    now ? open(now) : closeDialog();
+  };
 }
 
 // For the parts of a dialog that are rebuilt as you use them. Runs `draw`, then puts the keyboard
@@ -775,9 +812,17 @@ async function copyText(text) {
 }
 
 // ── Small-screen sidebar drawer ───────────────────────────────────────────────
+// While it is open, the page behind it is out of reach of the keyboard. The keyboard goes along: to the
+// open role, and on closing back to the button.
 function setSidebarOpen(open) {
+  if (document.body.classList.contains('sidebar-open') === open) return;
+  const button = document.getElementById('btn-open-sidebar');
   document.body.classList.toggle('sidebar-open', open);
-  document.getElementById('btn-open-sidebar').setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-expanded', String(open));
+  [document.getElementById('main-panel'), document.querySelector('.mobile-bar')].forEach(el => { el.inert = open; });
+  if (!open) { focusIfPossible(button); return; }
+  const row = document.querySelector('.role-item.active');
+  if (focusIfPossible(row)) scrollListTo(row); else focusIfPossible(document.getElementById('btn-new-role'));
 }
 function openSidebar()  { setSidebarOpen(true); }
 function closeSidebar() { setSidebarOpen(false); }
@@ -826,15 +871,6 @@ function deleteGroup(id) {
       refreshGroupSelect();
     }
   });
-}
-
-function renameGroup(id, name) {
-  const group = groups.find(g => g.id === id);
-  if (!group) return;
-  group.name = name.trim() || group.name;
-  saveState();
-  renderSidebar();
-  refreshGroupSelect();
 }
 
 function toggleGroupCollapse(id) {
@@ -892,8 +928,13 @@ function startRenameGroup(id) {
   function commit(byKeyboard) {
     if (done) return;
     done = true;
-    renameGroup(id, input.value.trim() || original);
-    if (byKeyboard) focusGroup(id);
+    group.name = input.value.trim() || original;
+    saveState();
+    refreshGroupSelect();
+    afterPress(() => {
+      if (input.isConnected) renderSidebar();   // unless the click has seen to that
+      if (byKeyboard) focusGroup(id);
+    });
   }
 
   input.addEventListener('click', e => e.stopPropagation());
@@ -1343,8 +1384,10 @@ function editNote(row) {
       if (text) role.notes[key] = text; else delete role.notes[key];
       saveState();
     }
-    wrap.innerHTML = noteHtml(role, key);
-    wrap.classList.toggle('is-empty', !role.notes[key]);
+    afterPress(() => {
+      wrap.innerHTML = noteHtml(role, key);
+      wrap.classList.toggle('is-empty', !role.notes[key]);
+    });
   }
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter')  { e.preventDefault(); finish(true); }
@@ -1462,7 +1505,26 @@ function clearDropHighlights() {
 
 function startMouseDrag(roleId, startX, startY, sourceEl) {
   let dragStarted = false;
+  let cancelled = false;
   let ghost = null;
+
+  function putAway() {
+    clearDropHighlights();
+    ghost?.remove();
+    ghost = null;
+    sourceEl.classList.remove('dragging');
+    dragState = null;
+  }
+
+  // Escape drops it where it came from
+  function onKey(e) {
+    if (e.key !== 'Escape' || !dragStarted) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelled = true;
+    document.removeEventListener('mousemove', onMove);
+    putAway();
+  }
 
   function getDropZoneAt(x, y) {
     // Temporarily hide ghost so elementFromPoint can see what's underneath
@@ -1512,14 +1574,12 @@ function startMouseDrag(roleId, startX, startY, sourceEl) {
   function onUp(e) {
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup',   onUp);
+    document.removeEventListener('keydown',   onKey, true);
 
     if (!dragStarted) return; // Was just a click — nothing to do
 
-    const dropZone = getDropZoneAt(e.clientX, e.clientY);
-    clearDropHighlights();
-    if (ghost) { ghost.remove(); ghost = null; }
-    sourceEl.classList.remove('dragging');
-    dragState = null;
+    const dropZone = cancelled ? null : getDropZoneAt(e.clientX, e.clientY);
+    putAway();
 
     // Suppress the click event that the browser fires after mouseup
     suppressNextClick = true;
@@ -1533,6 +1593,7 @@ function startMouseDrag(roleId, startX, startY, sourceEl) {
 
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup',   onUp);
+  document.addEventListener('keydown',   onKey, true);
 }
 
 // ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -2208,6 +2269,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-open-sidebar').addEventListener('click', openSidebar);
   document.getElementById('sidebar-backdrop').addEventListener('click', closeSidebar);
+  // In a wider window it isn't a drawer any more
+  window.matchMedia('(max-width: 820px)').addEventListener('change', closeSidebar);
+
+  // Closing or reloading the page leaves whatever box is being typed in, and leaving it saves it
+  window.addEventListener('pagehide', () => document.activeElement?.blur());
 
   // A file dropped anywhere other than on "Backup and import" would otherwise make a browser
   // leave the app to show that file

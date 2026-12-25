@@ -21,9 +21,18 @@ const { loadApp } = require('./load-app');
 // ── The stand-in for Graph ────────────────────────────────────────────────────
 const PATHS = { intune: '/beta/deviceManagement/roleDefinitions', windows365: '/beta/roleManagement/cloudPC/roleDefinitions' };
 const PAGE = 2;
+// The permissions Microsoft lists for reading and for changing each kind of role. Any one will do.
+const NEEDS = {
+  intune: { read: ['DeviceManagementRBAC.Read.All', 'DeviceManagementRBAC.ReadWrite.All'], change: ['DeviceManagementRBAC.ReadWrite.All'] },
+  windows365: {
+    read: ['RoleManagement.Read.CloudPC', 'CloudPC.Read.All', 'RoleManagement.ReadWrite.CloudPC', 'CloudPC.ReadWrite.All', 'RoleManagement.Read.All'],
+    change: ['DeviceManagementRBAC.ReadWrite.All', 'CloudPC.ReadWrite.All', 'RoleManagement.ReadWrite.CloudPC'],
+  },
+};
 
 // `hidden`: this account isn't shown the approval requests it makes
-function startGraph({ intune = [], windows365 = [], approval = null, approved = null, hidden = false } = {}) {
+// `deaf`: once something has been changed, roles can't be read any more
+function startGraph({ intune = [], windows365 = [], approval = null, approved = null, hidden = false, deaf = false } = {}) {
   const roles = { intune: new Map(intune.map(r => [r.id, r])), windows365: new Map(windows365.map(r => [r.id, r])) };
   const requests = new Map();   // approval request ID -> { method, url, body, polls, status }
   const log = [];
@@ -50,6 +59,11 @@ function startGraph({ intune = [], windows365 = [], approval = null, approved = 
       const service = Object.keys(PATHS).find(s => url.pathname.startsWith(PATHS[s]));
       if (!service) return fail(404, `Nothing at ${url.pathname}`);
       const store = roles[service], id = url.pathname.slice(PATHS[service].length + 1);
+
+      // Only the stand-in for the module says what was granted
+      const granted = req.headers['x-granted-scopes'], needs = NEEDS[service][req.method === 'GET' ? 'read' : 'change'];
+      if (granted !== undefined && !needs.some(scope => granted.split(' ').includes(scope))) return fail(403, `Insufficient privileges to ${req.method} ${service} roles with: ${granted}`);
+      if (deaf && req.method === 'GET' && log.length) return fail(503, 'Service unavailable');
 
       if (req.method === 'GET') {
         if (id) return store.has(id) ? send(200, store.get(id)) : fail(404, 'Resource not found');
@@ -93,9 +107,12 @@ function startGraph({ intune = [], windows365 = [], approval = null, approved = 
 }
 
 // ── Running a script ──────────────────────────────────────────────────────────
-function run(engine, script, graph, answers = []) {
+// `copied`: pasted into an editor that saves plain UTF-8. Windows PowerShell 5.1 takes that for the PC's
+// own code page; here the misreading is done beforehand, so that every version gets to see it.
+function run(engine, script, graph, answers = [], { copied = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intune-script-'));
   const file = path.join(dir, 'script.ps1');
+  if (copied) script = new TextDecoder('windows-1252').decode(Buffer.from(script, 'utf8'));
   fs.writeFileSync(file, '\ufeff' + script);   // as the app saves it
   fs.writeFileSync(path.join(dir, 'answers.txt'), JSON.stringify(answers));
   return new Promise(resolve => {
@@ -169,6 +186,32 @@ const tests = {
     const twice = await run(ps, script, graph);
     assert.match(twice.out, /already exists.*already exists/, twice.out);
     assert.strictEqual(graph.log.length, 2, 'the second run must not send anything');
+    graph.stop();
+  },
+
+  async 'survives being copied into an editor'(ps) {
+    const names = ["K\u00f6ln's \\ \u201cDesk\u201d \u2013 \u65e5\u672c", 'Zo\u00eb'];
+    const a = edited([{ ...LIVE, displayName: names[0] }], () => { roles[0].permissions.add('Mobile apps||Create'); });
+    a.run(name => { roles.push(makeRole({ name, description: 'F\u00fcr alle', permissions: new Set(['Mobile apps||Read']) })); }, names[1]);
+    const graph = await startGraph({ intune: [{ ...LIVE, displayName: names[0] }] });
+    const { out } = await run(ps, scriptFor(a), graph, ['y', 'n'], { copied: true });
+    assert.match(out, /Saved, and checked\..*Saved, and checked\./, out);
+    assert.deepStrictEqual(graph.roles('intune').map(r => r.displayName), names);
+    assert.strictEqual(graph.roles('intune')[1].description, 'F\u00fcr alle');
+    // And it still finds a role of that name
+    const again = await run(ps, a.run(name => buildPowerShell([rolePlan(roles.find(r => r.name === name))]), names[1]), graph, [], { copied: true });
+    assert.match(again.out, /already exists/, again.out);
+    graph.stop();
+  },
+
+  async 'doesn\'t call a change a failure because it can\'t be checked'(ps) {
+    const a = edited([LIVE], addAndRemove);
+    a.run(() => { roles.push(makeRole({ name: 'Cloud', service: 'windows365', permissions: new Set(['Windows 365: CloudPCs||Read']) })); });
+    const graph = await startGraph({ intune: [LIVE], deaf: true });
+    const { out } = await run(ps, a.run(() => buildPowerShell([rolePlan(roles[0])])), graph, ['y', 'y']);
+    assert.match(out, /App team: Intune accepted the change, but it couldn't be read back to check it: Graph answered 503\. Service unavailable/, out);
+    assert.match(out, /The file couldn't be saved: .* The changes to your roles are not affected\./, out);
+    assert.deepStrictEqual(allowed(graph.roles('intune')[0]), WANTED);
     graph.stop();
   },
 

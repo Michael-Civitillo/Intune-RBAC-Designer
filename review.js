@@ -12,6 +12,7 @@ function openSummaryDialog(role) {
   const dialog = openDialog({
     eyebrow: role.service === 'windows365' ? 'Windows 365 role summary' : 'Role summary',
     title: role.name || 'Unnamed role',
+    refresh: refreshFor(role, openSummaryDialog),
     body: `
       <div class="summary-stats">
         <div class="stat-card"><div class="stat-num">${total}</div><div class="stat-label">${total === 1 ? 'Permission' : 'Permissions'}</div></div>
@@ -41,11 +42,11 @@ function openSummaryDialog(role) {
           </div>`;
         }).join('')}
       </div>` : ''}
-      ${role.unlisted.length ? `
+      ${unlistedOf(role).length ? `
       <div class="summary-section">
         <h3>${UNLISTED_CATEGORY}</h3>
         <div class="summary-cat">
-          <div class="summary-perms">${role.unlisted.map(id => `<span class="perm-chip">${escHtml(unlistedName(id))}</span>`).join('')}</div>
+          <div class="summary-perms">${unlistedOf(role).map(id => `<span class="perm-chip">${escHtml(unlistedName(id))}</span>`).join('')}</div>
         </div>
       </div>` : ''}
       ${role.assignments.length ? `
@@ -159,7 +160,7 @@ function compareRows(chosen) {
   });
   // Without these, two roles that do differ could be called the same
   const unlisted = unlistedIn(chosen).map(id => {
-    const cells   = chosen.map(r => (r.unlisted || []).includes(id));
+    const cells   = chosen.map(r => unlistedOf(r).includes(id));
     const differs = cells.includes(false);
     differs ? differing++ : shared++;
     return { category: UNLISTED_CATEGORY, action: unlistedName(id), cells, differs };
@@ -169,7 +170,7 @@ function compareRows(chosen) {
 }
 
 // How many permissions a role has in all, with those the app doesn't list
-function permissionCount(role) { return role.permissions.size + (role.unlisted || []).length; }
+function permissionCount(role) { return role.permissions.size + unlistedOf(role).length; }
 
 function openCompareDialog() {
   if (!roles.length) {
@@ -187,6 +188,7 @@ function openCompareDialog() {
     title: 'Compare roles',
     size: 'xl',
     body: '<div id="compare-root"></div>',
+    refresh: openCompareDialog,
   });
   const root = dialog.body.querySelector('#compare-root');
 
@@ -227,7 +229,7 @@ function openCompareDialog() {
           </label>
           <span class="compare-count" id="compare-count">${chosen.length < 2 ? '' : `${plural(differing, 'difference', 'differences')} · ${shared} shared by all`}</span>
           <div class="toolbar-spacer"></div>
-          <button class="btn btn-secondary btn-sm" id="compare-export" ${chosen.length < 2 ? 'disabled' : ''}>${icon(ICON.download, 14)} Save as image</button>
+          <button class="btn btn-secondary btn-sm" id="compare-export" ${chosen.length < 2 || !visible.length ? 'disabled' : ''}>${icon(ICON.download, 14)} Save as image</button>
         </div>
       </div>
       ${chosen.length < 2
@@ -262,18 +264,19 @@ function openCompareDialog() {
       compareDiffOnly = e.target.checked;
       redraw(root, draw);
     });
-    root.querySelector('#compare-export').addEventListener('click', () => exportComparisonImage(chosen));
+    root.querySelector('#compare-export').addEventListener('click', () => exportComparisonImage(chosen, compareDiffOnly));
   }
 
   draw();
 }
 
 // ── Who has a permission? ─────────────────────────────────────────────────────
-function openFindDialog() {
+function openFindDialog(search = '', highImpactOnly = false) {
   const dialog = openDialog({
     eyebrow: 'Review',
     title: 'Who has a permission?',
     size: 'lg',
+    refresh: () => openFindDialog(input.value, impact.checked),
     body: `
       <div class="find-controls">
         <div class="search-wrap">
@@ -298,7 +301,7 @@ function openFindDialog() {
   // Windows 365 permissions only come into it for someone who designs Windows 365 roles
   const categories = [
     ...(roles.some(r => r.service === 'windows365') ? ALL_CATEGORIES : PERMISSIONS_DATA),
-    { category: UNLISTED_CATEGORY, permissions: unlistedIn(roles).map(id => ({ action: unlistedName(id), description: 'Came with a role that was imported from Intune.', id })) },
+    { category: UNLISTED_CATEGORY, permissions: unlistedIn(roles).map(id => ({ action: unlistedName(id), description: unlistedOrigin(id), id })) },
   ];
 
   function draw() {
@@ -308,7 +311,7 @@ function openFindDialog() {
       const catMatches = !!q && cat.category.toLowerCase().includes(q);
       const rows = cat.permissions.map(p => {
         const key     = permKey(cat.category, p.action);
-        const holders = roles.filter(r => (p.id ? r.unlisted.includes(p.id) : r.permissions.has(key)));
+        const holders = roles.filter(r => (p.id ? unlistedOf(r).includes(p.id) : r.permissions.has(key)));
         const textOk  = !q ? holders.length > 0   // with no search, list what is actually granted
           : catMatches || p.action.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
         if (!textOk || (impact.checked && !isDestructive(cat.category, p.action))) return null;
@@ -350,6 +353,8 @@ function openFindDialog() {
     });
   }
 
+  input.value    = search;
+  impact.checked = highImpactOnly;
   input.addEventListener('input', draw);
   impact.addEventListener('change', draw);
   draw();

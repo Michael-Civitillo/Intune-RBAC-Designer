@@ -161,6 +161,25 @@ test('two windows that know different IDs don\'t keep correcting each other', ()
   assert.deepStrictEqual(r, { shown: ['Mobile apps||Read'], left: true, canSave: true });
 });
 
+test('a window follows another one as soon as it hears of it, unless it has something unsaved', () => {
+  const theirs = name => JSON.stringify({ version: 4, groups: [], roles: [{ id: 'a', name, permissions: [] }] });
+  const names = app => app.run(() => roles.map(r => r.name));
+  ['storage', 'focus'].forEach(event => {
+    const app = loadApp();
+    app.run(() => { initOtherWindow(); roles.push(makeRole({ name: 'Mine' })); saveState(); });
+    app.store.set('intuneRbacRoles', theirs('Theirs'));
+    app.tell(event, { key: 'something else' });
+    assert.deepStrictEqual(names(app), [event === 'focus' ? 'Theirs' : 'Mine'], event);
+    app.tell(event, { key: 'intuneRbacRoles' });
+    assert.deepStrictEqual(names(app), ['Theirs'], event);
+    // While a save was refused, what is here is the only copy there is
+    app.run(() => { setSaveProblem('full'); });
+    app.store.set('intuneRbacRoles', theirs('Later'));
+    app.tell(event, { key: 'intuneRbacRoles' });
+    assert.deepStrictEqual(names(app), ['Theirs'], event);
+  });
+});
+
 test('a window never saves over something it hasn\'t seen', () => {
   const app = loadApp();
   const r = app.run(() => {
@@ -177,6 +196,16 @@ test('a window never saves over something it hasn\'t seen', () => {
     return { problem: saveProblem, here: roles.map(r => r.name), stored: JSON.parse(localStorage.getItem(STORAGE_KEY)).roles.map(r => r.name) };
   });
   assert.deepStrictEqual(r, { problem: 'overtaken', here: ['Changed here'], stored: ['A', 'From the other window'] });
+});
+
+test('a tenant\'s list may still have a permission\'s old name, and a damaged one is read as far as it goes', () => {
+  const app = loadApp();
+  const [{ category, from, to }] = app.run(() => PERMISSION_RENAMES);
+  assert.deepStrictEqual(app.run(op => readResourceOperations({ value: [op] }).ids, { id: 'M_1', resourceName: category, actionName: from }), { [`${category}||${to}`]: 'M_1' });
+  assert.deepStrictEqual(app.run(op => readResourceOperations({ value: [op] }).ids, { id: 'M_1', resourceName: category, actionName: to }), { [`${category}||${to}`]: 'M_1' });
+  const others = { 'not an ID': ['a', 'b'], M_2: 'x', M_3: ['a'], M_4: ['a', 5], M_5: ['Odd', 'One'] };
+  const damaged = loadApp({ saved: { intuneRbacGraphIds: { ids: { 'Mobile apps||Read': 'not an ID', 'Mobile apps||Delete': 'M_1' }, others } } });
+  assert.deepStrictEqual(damaged.run(() => [graphIds.ids, graphIds.others]), [{ 'Mobile apps||Delete': 'M_1' }, { M_5: ['Odd', 'One'] }]);
 });
 
 test('saved permission IDs follow a permission that was renamed', () => {
@@ -216,6 +245,37 @@ test('a hostile file can\'t smuggle anything in', () => {
     service: 'intune', permissions: [], unknown: ['Windows 365: Roles||Read'],   // not a permission an Intune role can have
     unlisted: ['Microsoft.Intune_Ok_Read'], actions: { 'Microsoft.Intune_Ok_Read': null }, readAt: null, noLinks: [null, null, null, null],
   });
+});
+
+test('what a role is like survives a restart, down to when it was reviewed', () => {
+  const app = appWithIds();
+  const before = app.run(() => {
+    groups = [{ id: 'g', name: 'Desk', collapsed: true }];
+    roles = [makeRole({ id: 'a', name: 'A', groupId: 'g', reviewed: '2026-08-01', description: 'x', permissions: new Set(['Mobile apps||Read', 'Audit data||Read']), notes: { 'Mobile apps||Read': 'why' },
+      assignments: [makeAssignment({ name: 'EMEA', description: 'first', adminGroups: ['Desk'], scopeGroups: ['All users'], scopeTags: ['EMEA'] })] })];
+    saveState();
+    return { role: serializeRole(roles[0]), groups, categories: categoriesUsed(roles[0]).map(c => c.category), fresh: newPermissionKeys(roles[0]).length };
+  });
+  assert.deepStrictEqual(before.categories, ['Audit data', 'Mobile apps']);
+  assert.strictEqual(before.fresh, 1);
+  const after = loadApp({ saved: { intuneRbacRoles: app.run(() => localStorage.getItem(STORAGE_KEY)) } })
+    .run(() => ({ role: serializeRole(roles[0]), groups, categories: categoriesUsed(roles[0]).map(c => c.category), fresh: newPermissionKeys(roles[0]).length }));
+  assert.deepStrictEqual(after, before);
+  // A date that isn't one counts as never reviewed
+  assert.deepStrictEqual(loadApp({ saved: { intuneRbacRoles: { ...JSON.parse(app.run(() => localStorage.getItem(STORAGE_KEY))), roles: [{ ...before.role, reviewed: 'yesterday' }] } } }).run(() => roles[0].reviewed === serviceOf(roles[0]).baseline), true);
+});
+
+test('IDs from a file are only taken if they look like the app\'s own', () => {
+  const r = loadApp().run(() => {
+    const bad = '"><img src=x onerror=alert(1)>', { groups, roles } = reviveAll({ groups: [null, 'x', { id: bad, name: 'G' }, { id: 'fine-1', name: 'H' }], roles: [{ id: bad, name: 'A', groupId: bad, assignments: [{ id: bad }] }, { id: 'fine_2', name: 'B', groupId: 'fine-1' }] });
+    const safe = id => /^[A-Za-z0-9_-]+$/.test(id);
+    return { groups: groups.map(g => [g.name, safe(g.id)]), roles: roles.map(r => [r.name, safe(r.id), r.assignments.every(a => safe(a.id)), groups.find(g => g.id === r.groupId)?.name]), kept: [groups[1].id, roles[1].id] };
+  });
+  assert.deepStrictEqual(r, { groups: [['G', true], ['H', true]], roles: [['A', true, true, 'G'], ['B', true, true, 'H']], kept: ['fine-1', 'fine_2'] });
+});
+
+test('a role\'s icon has whole characters in it', () => {
+  assert.deepStrictEqual(loadApp().run(() => ['Service desk', '\u{1F527} Tools', 'apps', ' ', ''].map(initials)), ['SD', '\u{1F527}T', 'A', '?', '?']);
 });
 
 // ── New permissions ───────────────────────────────────────────────────────────
@@ -260,6 +320,32 @@ test('what Microsoft says goes together is asked for, and only what is missing',
   assert.deepStrictEqual(findings(['Remote tasks||Reboot now', seen[0]]), { 'needs:remote-task-visibility': [seen[1]] });
   assert.deepStrictEqual(findings(['Remote tasks||Reboot now', ...seen]), {});
   assert.deepStrictEqual(findings(['Managed devices||Set primary user', 'Managed devices||Read']), { 'needs:set-primary-user': ['Managed devices||Update'] });
+});
+
+test('an assignment without scope tags is pointed out where others have them', () => {
+  const found = (...plans) => loadApp().run(plans => {
+    roles = plans.map(([admins, tags], i) => makeRole({ name: `R${i}`, permissions: new Set(['Mobile apps||Read']), assignments: [makeAssignment({ name: `A${i}`, adminGroups: admins, scopeGroups: ['x'], scopeTags: tags })] }));
+    return runChecks(roles[0], roles).filter(f => f.id === 'assignment:untagged').map(f => f.title);
+  }, plans);
+  assert.deepStrictEqual(found([['G'], []], [['H'], ['HQ']]), ['Assignment "A0" has no scope tags']);
+  assert.deepStrictEqual(found([['G'], []], [['H'], []]), []);
+  assert.deepStrictEqual(found([['G'], ['HQ']], [['H'], []]), []);
+  assert.deepStrictEqual(found([[], []], [['H'], ['HQ']]), []);
+});
+
+test('permissions from a newer version are said to stay where they do, and shown everywhere', () => {
+  const app = appWithIds();
+  const r = app.run((id, read) => {
+    const plain = makeRole({ name: 'Plain', permissions: new Set(['Mobile apps||Read']) });
+    const newer = makeRole({ name: 'Newer', permissions: new Set(['Mobile apps||Read']), unknown: ['Mobile apps||Zap', 'Mobile apps||Zip'], live: { id, name: 'Newer', description: '', actions: { [read]: 'Mobile apps||Read', M_Zap: 'Mobile apps||Zap' } } });
+    roles = [plain, newer];
+    const text = role => runChecks(role, roles).find(f => f.id === 'unknown-permissions').detail;
+    const { sections, differing } = compareRows(roles);
+    return { live: text(newer), design: text({ ...newer, live: null }), differing, rows: sections.at(-1).rows.map(x => [x.action, x.cells]), counts: roles.map(permissionCount) };
+  }, ID(1), APPS('Read'));
+  assert.match(r.live, /An update in Intune leaves the 1 that the live role has as it is\./);
+  assert.match(r.design, /a script that creates the role leaves them out\.$/);
+  assert.deepStrictEqual([r.differing, r.rows, r.counts], [2, [['Mobile apps – Zap', [false, true]], ['Mobile apps – Zip', [false, true]]], [1, 3]]);
 });
 
 test('every one-click fix settles its finding, and undoing it puts the role back', () => {
@@ -778,6 +864,43 @@ test('a copy of a linked role is a role of its own', () => {
   assert.deepStrictEqual(copy.plan.rolePermissions[0].resourceActions[0].allowedResourceActions, [APPS('Read'), EXTRA.id]);
 });
 
+test('a backup brings back folders, and what is in them', () => {
+  const app = appWithIds();
+  const file = app.run(() => {
+    groups = [{ id: 'g', name: 'Desk', collapsed: true }, { id: 'h', name: 'Empty', collapsed: false }];
+    roles = [makeRole({ id: 'a', name: 'A', groupId: 'g' }), makeRole({ id: 'b', name: 'B' })];
+    return JSON.parse(JSON.stringify(buildBackup()));
+  });
+  const restored = mode => appWithIds().run((file, mode) => {
+    groups = [{ id: 'other', name: 'desk', collapsed: false }];
+    roles = [makeRole({ name: 'Here', groupId: 'other' })]; activeRoleId = roles[0].id;
+    restoreBackup(readBackup(file), mode);
+    return { groups: groups.map(g => g.name), roles: roles.map(r => [r.name, groups.find(g => g.id === r.groupId)?.name || null]), open: getActiveRole().name };
+  }, file, mode);
+  assert.deepStrictEqual(restored('replace'), { groups: ['Desk', 'Empty'], roles: [['A', 'Desk'], ['B', null]], open: 'A' });
+  // Alongside, folders of the same name are one
+  assert.deepStrictEqual(restored('merge'), { groups: ['desk', 'Empty'], roles: [['Here', 'desk'], ['A', 'desk'], ['B', null]], open: 'A' });
+});
+
+test('each kind of file is told apart, and every format this app has saved can be read', () => {
+  const app = loadApp();
+  const role = { id: 'a', name: 'A', permissions: ['Mobile apps||Read'] };
+  const kinds = {
+    backup: [{ app: 'intune-rbac-designer', kind: 'backup', roles: [] }, { version: 4, groups: [], roles: [role] }, [role]],
+    resourceOperations: [{ value: [{ id: 'M_1', resourceName: 'Mobile apps', actionName: 'Read' }] }, [{ id: 'M_1', resource: 'Mobile apps', actionName: 'Read' }], [{ value: [{ id: 'M_1', resourceName: 'Mobile apps', actionName: 'Read' }] }, { value: [] }]],
+    roleDefinitions: [{ value: [roleDef(1, 'A', [])] }, roleDef(1, 'A', []), [roleDef(1, 'A', [])], [{ value: [roleDef(1, 'A', [])] }, { value: [] }]],
+    cut: [['@{displayName=A}'], { value: ['System.Object[]'] }],
+    unknown: [null, 5, 'x', [], {}, { value: [] }, { roles: 'x' }, [{ name: 'only' }], [{ actionName: 'only' }]],
+  };
+  Object.entries(kinds).forEach(([kind, files]) => files.forEach(file => assert.strictEqual(app.run(file => detectImport(file), file), kind, JSON.stringify(file))));
+  kinds.backup.slice(1).forEach(file => assert.deepStrictEqual(app.run(file => readBackup(file).roles.map(r => [r.name, [...r.permissions]]), file), [['A', ['Mobile apps||Read']]]));
+  assert.deepStrictEqual(app.run(file => [readBackup({ ...file, exportedAt: '2026-01-02T03:04:05Z' }).exportedAt, readBackup(file).exportedAt, readBackup([]).exportedAt], kinds.backup[1]), ['2026-01-02T03:04:05Z', null, null]);
+  // Whether there is more to come, for one answer or several
+  const more = data => app.run(data => hasMorePages(data), data);
+  const page = { value: [] }, first = { value: [], '@odata.nextLink': 'https://graph.microsoft.com/next' };
+  assert.deepStrictEqual([page, first, [first, page], [page, first], [], null].map(more), [false, true, false, true, false, false]);
+});
+
 test('a backup from before the IDs were loaded gets the names known here', () => {
   const before = loadApp();
   importInto(before, roleDef(1, 'Apps', [APPS('Read')]));
@@ -867,6 +990,51 @@ test('a linked role can be made again under another name', () => {
   assert.deepStrictEqual(plan('   '), ['POST', 'Apps', 'Apps', true]);
   // Without asking for a new one, the name in the box doesn't count
   assert.strictEqual(app.run(() => rolePlan(roles[0], { name: 'Other' }).body.displayName), 'Apps');
+});
+
+test('an update says everything it would do, also about permissions the app doesn\'t list', () => {
+  // A copy of an imported role takes the place of the original, which has lost the unlisted one since
+  const app = appWithIds();
+  importInto(app, roleDef(1, 'Apps', [APPS('Read'), EXTRA.id]));
+  app.run(() => { duplicateRole(roles[0].id); deleteRole(roles[0].id); roles[0].name = 'Apps'; });
+  assert.strictEqual(importInto(app, roleDef(1, 'Apps', [APPS('Read'), APPS('Delete')])), '1 role linked to its live role.');
+  const { changes, sends } = app.run(() => { const p = rolePlan(roles[0]); return { changes: p.changes.map(c => `${c.kind} ${c.text}`), sends: p.body.rolePermissions[0].resourceActions[0].allowedResourceActions }; });
+  assert.deepStrictEqual(sends, [APPS('Read'), EXTRA.id]);
+  assert.deepStrictEqual(changes, [`add ${EXTRA.resourceName} – ${EXTRA.actionName}`, 'remove Mobile apps – Delete']);
+});
+
+test('a role without a name is still called something, and only guessed IDs are called guesses', () => {
+  const r = appWithIds().run((id, read) => {
+    delete graphIds.ids['Audit data||Read'];
+    const live = { id, name: 'Live name', description: '', actions: { [read]: 'Mobile apps||Read', 'Microsoft.CloudPC/CloudPCs/Read': 'Windows 365: CloudPCs||Read' } };
+    const plan = fields => { const p = rolePlan(makeRole({ name: ' ', ...fields })); return [p.title, p.guessed, p.missing.length]; };
+    return [
+      plan({ permissions: new Set(['Mobile apps||Read', 'Audit data||Read']) }), plan({ live, permissions: new Set(['Mobile apps||Read']) }),
+      plan({ service: 'windows365', permissions: new Set(['Windows 365: CloudPCs||Read']) }), plan({ service: 'windows365', live, permissions: new Set(['Windows 365: CloudPCs||Read']) }),
+    ];
+  }, ID(1), APPS('Read'));
+  assert.deepStrictEqual(r, [['Unnamed role', false, 1], ['Live name', false, 0], ['Unnamed role', true, 0], ['Live name', false, 0]]);
+});
+
+test('a script names what it leaves out', () => {
+  const app = loadApp();
+  const text = app.run(() => {
+    graphIds.ids = { 'Mobile apps||Read': 'M_Read' };
+    roles = [makeRole({ name: 'A', permissions: new Set(['Mobile apps||Read', 'Mobile apps||Delete', 'Audit data||Read']), unknown: ['Brand new||Read'] })];
+    return buildPowerShell([rolePlan(roles[0])]);
+  });
+  assert.match(text, /#   Create "A" with 1 permission\n#     Left out, because the app doesn't know the ID of these permissions:\n#       Audit data - Read\n#       Mobile apps - Delete\n#     Left out, because this version of the app doesn't recognise it:\n#       Brand new - Read\n/);
+});
+
+test('a script asks for what the roles in it need, and is plain ASCII but for its comments', () => {
+  const app = appWithIds();
+  const script = services => app.run(services => { roles = services.map(service => makeRole({ name: 'Köln – 日本 🔧', service, description: 'Für “alle”' })); return buildPowerShell(roles.map(r => rolePlan(r))); }, services);
+  const scopes = text => text.match(/^\$scopes = (.*)$/m)[1];
+  assert.strictEqual(scopes(script(['intune'])), "'DeviceManagementRBAC.ReadWrite.All'");
+  assert.strictEqual(scopes(script(['windows365'])), "'RoleManagement.ReadWrite.CloudPC'");
+  assert.strictEqual(scopes(script(['windows365', 'intune'])), "'RoleManagement.ReadWrite.CloudPC', 'DeviceManagementRBAC.ReadWrite.All'");
+  const code = script(['intune', 'windows365']).split('\n').filter(line => !line.startsWith('#')).join('\n');
+  assert.ok(/^[\n\x20-\x7e]*$/.test(code), code.match(/.*[^\n\x20-\x7e].*/)?.[0]);
 });
 
 test('a role with no changes isn\'t touched', () => {
@@ -976,6 +1144,17 @@ test('what merging adds to an assignment without scope tags shows under every ta
   assert.deepStrictEqual(r.sheet, [['Y', 'Assign, Delete, Read', ''], ['Z', 'Read', 'Delete'], ['None (everything)', 'Read', 'Delete']]);
 });
 
+test('merging that lets a group see passwords is a warning, whatever it is called', () => {
+  const level = (low, high) => loadApp().run((low, high) => {
+    roles = [['Low', low, 'HQ'], ['High', high, 'Lab']].map(([name, keys, tag]) => makeRole({ name, permissions: new Set(keys), assignments: [makeAssignment({ name, adminGroups: ['Desk'], scopeGroups: ['x'], scopeTags: [tag] })] }));
+    return runChecks(roles[0], roles).filter(f => f.id.startsWith('merged')).map(f => f.level);
+  }, low, high);
+  assert.deepStrictEqual(level(['Managed devices||Read'], ['Managed devices||Read', 'Managed devices||Read Bios Password']), ['warn']);
+  assert.deepStrictEqual(level(['Remote tasks||Reboot now'], ['Remote tasks||View macOS recovery lock password']), ['warn']);
+  assert.deepStrictEqual(level(['Remote tasks||Reboot now'], ['Remote tasks||Get FileVault key.']), ['warn']);
+  assert.deepStrictEqual(level(['Managed devices||Update'], ['Managed devices||Read']), ['info']);
+});
+
 test('merging that only lets a group see more is a note, not a warning', () => {
   const level = more => loadApp().run(extra => {
     const role = (name, permissions, tag) => makeRole({ name, permissions: new Set(permissions), assignments: [makeAssignment({ name, adminGroups: ['G'], scopeGroups: ['U'], scopeTags: [tag] })] });
@@ -999,6 +1178,32 @@ test('a copy of a built-in role is closest to that role', () => {
 test('the closest built-in role is the one that covers the most, not the smallest', () => {
   const [best] = loadApp().run(() => closestBuiltIns(makeRole({ permissions: new Set(['Remote tasks||Reboot now', 'Remote tasks||Sync devices.', 'Remote tasks||Remote lock', 'Managed devices||Read', 'Organization||Read']) })).map(m => m.builtIn.name));
   assert.strictEqual(best, 'Help Desk Operator');
+});
+
+test('comparing shows who has what, and counts the differences', () => {
+  const r = loadApp().run(() => {
+    const role = (name, ...keys) => makeRole({ name, permissions: new Set(keys) });
+    const { sections, differing, shared } = compareRows([role('A', 'Mobile apps||Read', 'Audit data||Read'), role('B', 'Mobile apps||Read', 'Mobile apps||Delete'), role('C', 'Mobile apps||Read')]);
+    return { rows: sections.flatMap(s => s.rows.map(row => [s.category, row.action, row.cells.map(Number).join(''), row.differs])), differing, shared };
+  });
+  assert.deepStrictEqual(r, { differing: 2, shared: 1, rows: [['Audit data', 'Read', '100', true], ['Mobile apps', 'Delete', '010', true], ['Mobile apps', 'Read', '111', false]] });
+});
+
+test('comparing starts with roles that have something in common', () => {
+  const start = (roles, active) => loadApp().run((all, active) => {
+    roles = all.map(([name, service, groupId]) => makeRole({ id: name, name, service, groupId, permissions: new Set(service === 'intune' ? ['Mobile apps||Read'] : []) }));
+    activeRoleId = active;
+    return [...defaultCompareIds()];
+  }, roles, active);
+  const intune = n => Array.from({ length: n }, (_, i) => [`i${i}`, 'intune', i > 4 ? 'g' : null]);
+  assert.deepStrictEqual(start([...intune(3), ['c0', 'windows365', null]], 'i0'), ['i0', 'i1', 'i2']);
+  // Alone, against the built-in role that is closest; or, if there are none, with nothing
+  const alone = start([['i0', 'intune', null], ['c0', 'windows365', null]], 'i0');
+  assert.ok(alone.length === 2 && alone[1].startsWith('builtin:'), String(alone));
+  assert.deepStrictEqual(start([['i0', 'intune', null], ['c0', 'windows365', null]], 'c0'), ['c0']);
+  // Many: the ones in the same folder, or else the first few
+  assert.deepStrictEqual(start(intune(8), 'i6'), ['i5', 'i6', 'i7']);
+  assert.deepStrictEqual(start([...intune(8), ['alone', 'intune', 'h']], 'alone'), ['i0', 'i1', 'i2', 'i3']);
 });
 
 test('permissions the app doesn\'t list count wherever roles are compared or written down', () => {
@@ -1027,6 +1232,86 @@ test('permissions the app doesn\'t list count wherever roles are compared or wri
 });
 
 // ── Excel ─────────────────────────────────────────────────────────────────────
+// The rows of each sheet of a workbook, read back from the finished file
+const sheets = (app, ...args) => app.run(() => {
+  const wb = XLSX.read(styleWorkbook(buildWorkbook(roles)), { type: 'array' });
+  return Object.fromEntries(wb.SheetNames.map(name => [name, XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' })]));
+}, ...args);
+
+test('the workbook says what each role has, why, and where it belongs', () => {
+  const app = appWithIds();
+  app.run(() => {
+    groups = [{ id: 'g', name: 'Service desk', collapsed: false }];
+    roles = [
+      makeRole({ name: 'One', groupId: 'g', description: 'What for', permissions: new Set(['Mobile apps||Read', 'Remote tasks||Wipe']), notes: { 'Mobile apps||Read': 'why', 'Mobile apps||Delete': 'not ticked' },
+        unknown: ['Brand new||Read'], assignments: [makeAssignment({ name: 'EMEA', adminGroups: ['Desk', 'Leads'], scopeGroups: ['All users'], scopeTags: ['EMEA'], description: 'first' })] }),
+      makeRole({ name: 'Two' }),
+    ];
+  });
+  const book = sheets(app);
+  assert.deepStrictEqual(Object.keys(book), ['One', 'Two', 'Assignments', 'Admin Groups', 'Summary']);
+  const [header, ...rows] = book.One;
+  assert.deepStrictEqual(header, ['Category', 'Action', 'Description', 'Selected', 'Notes']);
+  assert.strictEqual(rows.length, 256);
+  const wipe = app.run(() => getPermDescription('Remote tasks', 'Wipe')), read = app.run(() => getPermDescription('Mobile apps', 'Read'));
+  assert.deepStrictEqual(rows.filter(r => r[3] || r[4]), [
+    ['Mobile apps', 'Read', read, 'Yes', 'why'], ['Remote tasks', 'Wipe', wipe, 'Yes', ''],
+    ["Not in this app's list", 'Brand new – Read', 'Saved by a newer version of this app.', 'Yes', ''],
+  ]);
+  assert.ok(book.Two.slice(1).every(r => !r[3] && !r[4]));
+  assert.deepStrictEqual(book.Assignments[1], ['One', 'EMEA', 'Desk, Leads', 'All users', 'EMEA', 'first']);
+  const summary = book.Summary.slice(1).map(row => Object.fromEntries(book.Summary[0].map((title, i) => [title, row[i]])));
+  assert.deepStrictEqual(summary[0], {
+    'Role Name': 'One', 'Total Permissions Selected': 2, "Permissions Not In This App's List": 1, 'Categories With Permissions': 2, 'High Impact Permissions': 1,
+    'Things To Check': app.run(() => runChecks(roles[0], roles).length), 'Planned Assignments': 1, Folder: 'Service desk', Description: 'What for',
+  });
+  assert.deepStrictEqual([summary[1].Folder, summary[1].Description, summary[1]['Total Permissions Selected']], ['', '', 0]);
+});
+
+test('the workbook says what has changed since the import, and why', () => {
+  const app = appWithIds();
+  importInto(app, roleDef(1, 'Apps', [APPS('Read'), APPS('Delete')]));
+  app.run(() => { const r = roles[0]; r.name = 'Apps team'; r.permissions.add('Remote tasks||Wipe'); r.permissions.delete('Mobile apps||Delete'); r.notes = { 'Remote tasks||Wipe': 'Ticket 42' }; });
+  assert.deepStrictEqual(sheets(app).Changes, [
+    ['Role Name', 'Since Import From Intune', 'Category', 'Permission', 'High Impact', 'Notes'],
+    ['Apps team', 'Changed', '', 'Renamed from "Apps"', '', ''],
+    ['Apps team', 'Added', 'Remote tasks', 'Wipe', 'Yes', 'Ticket 42'],
+    ['Apps team', 'Removed', 'Mobile apps', 'Delete', '', ''],
+  ]);
+});
+
+test('the rows of what a role has are the ones that are highlighted', () => {
+  const marked = loadApp().run(() => {
+    roles = [makeRole({ name: 'One', permissions: new Set(['Mobile apps||Read']) })];
+    const at = PERMISSIONS_DATA.flatMap(c => c.permissions.map(p => permKey(c.category, p.action))).indexOf('Mobile apps||Read') + 2;
+    const zip = XLSX.CFB.read(styleWorkbook(buildWorkbook(roles)), { type: 'array' });
+    const xml = new TextDecoder().decode(new Uint8Array(XLSX.CFB.find(zip, '/xl/worksheets/sheet1.xml').content));
+    const green = Object.keys(EXCEL_STYLES).flatMap((name, i) => (name.startsWith('selected') ? [String(i)] : []));
+    const cells = [...xml.matchAll(/<c r="([A-Z]+)([0-9]+)" s="([0-9]+)"/g)].filter(m => green.includes(m[3]));
+    return { rows: [...new Set(cells.map(m => Number(m[2])))], expected: [at], columns: cells.map(m => m[1]).join('') };
+  });
+  assert.deepStrictEqual(marked.rows, marked.expected);
+  assert.strictEqual(marked.columns, 'ABCDE');
+});
+
+test('the workbook names the roles that give a group what is on each row, and no others', () => {
+  const rows = roles => loadApp().run(list => {
+    roles = list.map(([name, service, keys, ...tags]) => makeRole({ name, service, permissions: new Set(keys), assignments: [makeAssignment({ adminGroups: ['G'], scopeGroups: ['x'], scopeTags: tags })] }));
+    return groupAccessRows(roles).map(r => r.slice(1));
+  }, roles);
+  const cloud = 'Windows 365: CloudPCs';
+  assert.deepStrictEqual(rows([['A', 'windows365', [`${cloud}||Read`], 'HQ'], ['B', 'windows365', [`${cloud}||Restore`], 'Branch']]),
+    [[cloud, 'HQ', 'Read', '', 'A'], [cloud, 'Branch', 'Restore', '', 'B']]);
+  // Merging takes them to each other's tags, and then both have a part in it
+  assert.deepStrictEqual(rows([['A', 'intune', ['Mobile apps||Read'], 'HQ'], ['B', 'intune', ['Mobile apps||Delete'], 'Branch']]),
+    [['Mobile apps', 'HQ', 'Read', 'Delete', 'A, B'], ['Mobile apps', 'Branch', 'Delete', 'Read', 'A, B']]);
+  // Nothing to merge, and one that reaches everywhere
+  assert.deepStrictEqual(rows([['A', 'intune', ['Mobile apps||Read'], 'HQ'], ['B', 'intune', ['Audit data||Read'], 'Branch']]),
+    [['Audit data', 'Branch', 'Read', '', 'B'], ['Mobile apps', 'HQ', 'Read', '', 'A']]);
+  assert.deepStrictEqual(rows([['A', 'intune', ['Mobile apps||Read'], 'HQ'], ['B', 'intune', ['Mobile apps||Read', 'Mobile apps||Delete']]]),
+    [['Mobile apps', 'HQ', 'Delete, Read', '', 'A, B'], ['Mobile apps', 'None (everything)', 'Delete, Read', '', 'B']]);
+});
+
 test('the workbook carries its formatting', () => {
   const app = appWithIds();
   importInto(app, roleDef(1, 'Apps', [APPS('Read'), APPS('Create')]));

@@ -289,7 +289,7 @@ kbd {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: hidden auto;   /* only ever scrolls where the window is too short for all of it */
   position: relative;
 }
 
@@ -381,6 +381,8 @@ kbd {
 
 .roles-list {
   flex: 1;
+  min-height: 96px;
+  position: relative;   /* or the texts for screen readers in it would lengthen the sidebar */
   overflow-y: auto;
   padding: 2px 8px 12px;
   user-select: none; /* prevent text selection during drag */
@@ -685,13 +687,15 @@ kbd {
 
 /* ── Main panel ────────────────────────────────────────────────────────────── */
 /* The editor lays itself out by the width of this panel, not of the window: the sidebar can
-   be dragged anywhere from 200 to 520px, so the two are only loosely related. */
+   be dragged anywhere from 200 to 520px, so the two are only loosely related.
+   In a short window, or zoomed in, what is above the list can take up all of the height. Then the
+   panel scrolls as a whole, so that the list can be brought into view (see .tab-body). */
 .main-panel {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: hidden auto;
   container: main-panel / inline-size;
 }
 
@@ -772,7 +776,6 @@ kbd {
   display: flex;
   flex-direction: column;
   height: 100%;
-  overflow: hidden;
 }
 
 .role-editor-header,
@@ -976,7 +979,7 @@ kbd {
 
 .tab-body {
   flex: 1;
-  min-height: 0;
+  min-height: min(100%, 300px);
   display: flex;
   flex-direction: column;
 }

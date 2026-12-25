@@ -17,10 +17,12 @@ const GRAPH_ROOT    = 'https://graph.microsoft.com/';
 const GRAPH_BASE    = `${GRAPH_ROOT}beta/deviceManagement`;
 const IMPORT_FOLDER = 'Imported from Intune';
 
-// Where Microsoft Graph keeps each kind of custom role, and how it writes down what one allows
+// Where Microsoft Graph keeps each kind of custom role, what it takes to read and change them there,
+// and how it writes down what one allows
 const ROLE_API = {
   intune: {
     path: 'beta/deviceManagement/roleDefinitions',
+    toRead: 'DeviceManagementRBAC.Read.All', toChange: 'DeviceManagementRBAC.ReadWrite.All',
     type: { '@odata.type': '#microsoft.graph.deviceAndAppManagementRoleDefinition' },
     onCreate: { isBuiltIn: false },
     allow: ids => [{
@@ -34,6 +36,7 @@ const ROLE_API = {
   },
   windows365: {
     path: 'beta/roleManagement/cloudPC/roleDefinitions',
+    toRead: 'RoleManagement.Read.CloudPC', toChange: 'RoleManagement.ReadWrite.CloudPC',
     type: {},
     onCreate: {},
     allow: ids => [{ allowedResourceActions: ids }],
@@ -118,6 +121,12 @@ function asList(data) {
   return data && typeof data === 'object' ? [data] : [];
 }
 
+// Whether an answer from Graph, or the last of several, says that it goes on
+function hasMorePages(data) {
+  const last = Array.isArray(data) ? data[data.length - 1] : data;
+  return !!(last && last['@odata.nextLink']);
+}
+
 // Finds the permission each entry stands for, by its name
 function readResourceOperations(data) {
   const named = {}, others = {};
@@ -128,7 +137,7 @@ function readResourceOperations(data) {
     const alike = CATALOG_BY_DESC.get(`${normName(category)}|${normName(op.description)}`);
     others[op.id] = [oneLine(category) || '?', oneLine(op.actionName) || op.id, ...(alike ? [alike] : [])];
   });
-  return { ...settleIds(named, others), incomplete: !!(data && data['@odata.nextLink']) };
+  return { ...settleIds(named, others), incomplete: hasMorePages(data) };
 }
 
 // A permission that has been renamed can still be told by its description, but only where nothing
@@ -218,14 +227,22 @@ function liveIdsForKey(key, role) {
   return role.live ? Object.keys(role.live.actions).filter(id => role.live.actions[id] === key) : [];
 }
 
-// What to call a permission that is only known by its ID
+// What a role has that the permission list doesn't: permissions known only by their ID, and those
+// that a newer version of the app saved by name. The two can be told apart, as an ID has no "||".
+function unlistedOf(role) { return [...(role.unlisted || []), ...(role.unknown || [])]; }
+
+// What to call one of them
 function unlistedName(id) {
+  if (id.includes('||')) return permName(id);
   return Object.hasOwn(graphIds.others, id) ? graphIds.others[id].slice(0, 2).join(' – ') : id;
 }
 
+// Where one of them came from
+function unlistedOrigin(id) { return id.includes('||') ? 'Saved by a newer version of this app.' : 'Came with the role from Intune.'; }
+
 // Where the views and exports put such permissions, after everything the list does have
 const UNLISTED_CATEGORY = "Not in this app's list";
-function unlistedIn(someRoles) { return [...new Set(someRoles.flatMap(r => r.unlisted || []))]; }
+function unlistedIn(someRoles) { return [...new Set(someRoles.flatMap(unlistedOf))]; }
 
 // Puts everything a role holds under the name its ID has now, after other IDs have been loaded or
 // the app has been updated. What it could only hold as an ID until then becomes an ordinary tick.
@@ -381,6 +398,7 @@ function liveChanges(role) {
     ...(oneLine(role.name) && oneLine(role.name) !== role.live.name ? [{ kind: 'edit', text: `Renamed from "${role.live.name}"` }] : []),
     ...(sameText(role.description, role.live.description) ? [] : [{ kind: 'edit', text: 'Description changed' }]),
     ...sortKeys([...now].filter(k => !before.has(k))).map(key => change('add', key)),
+    ...role.unlisted.filter(id => !Object.hasOwn(role.live.actions, id)).map(id => ({ kind: 'add', text: unlistedName(id) })),
     ...sortKeys([...before].filter(k => !now.has(k))).map(key => change('remove', key)),
     ...unlistedIds(role.live.actions).filter(id => !role.unlisted.includes(id)).map(id => ({ kind: 'remove', text: unlistedName(id) })),
   ];
@@ -532,13 +550,18 @@ function graphRequest(plan) {
 // ── The PowerShell script ─────────────────────────────────────────────────────
 // Everything that comes from a role is written so that it can only ever be data:
 //   - in a comment, on one line: a line break would end the comment and turn the rest into a command
-//   - in quotes, with quotes doubled: PowerShell also accepts the curly ones as quotes
+//   - in quotes, with quotes doubled
 //   - as JSON in a here-string, which only ends at a quote and @ at the start of a line. JSON has
-//     no line breaks inside its text, and anything PowerShell might take for one is escaped.
-const psComment = oneLine;
-const psString  = text => `'${oneLine(text).replace(/['\u2018-\u201b]/g, q => q + q)}'`;
-const psJson    = (value, indent) => JSON.stringify(value, null, indent)
-  .replace(/[\u007f-\u009f\u2018-\u201b\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+//     no line breaks inside its text.
+// Outside comments everything is plain ASCII, with the rest escaped. Windows PowerShell 5.1 misreads a
+// file in UTF-8 that doesn't say so, and a script that was copied into an editor often doesn't.
+const toAscii   = text => text.replace(/[^\n\x20-\x7e]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+const psComment = text => oneLine(text).replace(/ \u2013 /g, ' - ');
+const psString  = text => {
+  const quoted = oneLine(text).replace(/'/g, "''");
+  return toAscii(quoted) === quoted ? `'${quoted}'` : `[regex]::Unescape('${toAscii(quoted.replace(/\\/g, '\\\\'))}')`;
+};
+const psJson    = (value, indent) => toAscii(JSON.stringify(value, null, indent));
 
 const CHANGE_SIGN = { add: '+', remove: '-', edit: '*' };
 const changeLine  = change => `${CHANGE_SIGN[change.kind]} ${psComment(change.text)}`;
@@ -546,6 +569,7 @@ const changeLine  = change => `${CHANGE_SIGN[change.kind]} ${psComment(change.te
 function buildPowerShell(plans) {
   const todo = plans.filter(hasWork);
   const idle = plans.filter(p => !hasWork(p));
+  const scopes = [...new Set(todo.map(p => ROLE_API[p.role.service].toChange))];
   const lines = [
     `# ${todo.length === 1 ? `${todo[0].update ? 'Updates' : 'Creates'} a custom role` : `Creates or updates ${todo.length} custom roles`} in Intune.`,
     `# Made with Intune RBAC Designer on ${todayStamp()}. Read it through before running it.`,
@@ -561,14 +585,14 @@ function buildPowerShell(plans) {
     };
     leftOut(p.missing, `the app doesn't know the ID of ${p.missing.length === 1 ? 'this permission' : 'these permissions'}`);
     leftOut(p.unknown, `this version of the app doesn't recognise ${p.unknown.length === 1 ? 'it' : 'them'}`);
-    if (!p.update) p.role.assignments.forEach(a => lines.push(`#     Planned assignment - ${psComment(describeAssignment(a))}`));
+    if (!p.update) p.role.assignments.forEach(a => lines.push(`#     Planned assignment - ${psComment(describeAssignment(a))}.`));
   });
   idle.forEach(p => lines.push(`#   Leave "${psComment(p.title)}" alone: nothing has changed since it was imported`));
   lines.push(
     '#',
     '# Needs the Microsoft.Graph.Authentication module:',
     '#   Install-Module Microsoft.Graph.Authentication -Scope CurrentUser',
-    '# and an account that can use the DeviceManagementRBAC.ReadWrite.All permission.',
+    `# and an account that can use the ${scopes.length === 1 ? `${scopes[0]} permission` : `permissions ${scopes.join(' and ')}`}.`,
     '# For a US government or China tenant, add -Environment USGov, USGovDoD or China to Connect-MgGraph.',
     '#',
     '# This changes role definitions only. Who a role is assigned to is managed in the Intune admin',
@@ -590,7 +614,7 @@ function buildPowerShell(plans) {
     }
     lines.push('        # What is sent to Intune', "        Body = @'", psJson(p.body, 2), "'@", '    }');
   });
-  lines.push(')', '', SCRIPT_LOGIC.trim(), '}', '');
+  lines.push(')', `$scopes = ${scopes.map(psString).join(', ')}`, '', SCRIPT_LOGIC.trim(), '}', '');
   return lines.join('\n');
 }
 
@@ -708,15 +732,19 @@ function Wait-Approval($RequestId) {
     }
 }
 
-# Reads the role back, so that "saved" means Intune really has it
+# Reads the role back, so that "saved" means Intune really has it. The change has been made by now, so
+# a problem with reading must not look as if it hadn't.
 function Confirm-Saved($Uri, $Body) {
     $wanted = $Body | ConvertFrom-Json
     foreach ($attempt in 1..5) {
-        $now = Read-Graph $Uri
-        if ($now -and -not (Compare-Role $wanted $now)) { Write-Host '  Saved, and checked.' -ForegroundColor Green; return }
+        $outcome = "doesn't show all of it yet."
+        try {
+            $now = Read-Graph $Uri
+            if ($now -and -not (Compare-Role $wanted $now)) { Write-Host '  Saved, and checked.' -ForegroundColor Green; return }
+        } catch { $outcome = "it couldn't be read back to check it: $($_.Exception.Message)" }
         Start-Sleep -Seconds 3
     }
-    Write-Warning "$($wanted.displayName): Intune accepted the change but doesn't show all of it yet. Check the role in the admin center."
+    Write-Warning "$($wanted.displayName): Intune accepted the change, but $outcome Look at the role in the admin center."
 }
 
 function Update-Role($Role) {
@@ -746,7 +774,7 @@ function New-Role($Role) {
     Confirm-Saved "$($Role.Path)/$($created.id)" $Role.Body
 }
 
-Connect-MgGraph -Scopes 'DeviceManagementRBAC.ReadWrite.All'
+Connect-MgGraph -Scopes $scopes
 $context = Get-MgContext
 Write-Host "Signed in as $($context.Account) to tenant $($context.TenantId)"
 
@@ -764,19 +792,21 @@ foreach ($role in $roles) {
 # The app only knows what was imported into it last, so offer a fresh export
 Write-Host ''
 if ($session.Saved -and (Confirm-Step 'Save your roles to a file, to bring the app up to date?')) {
-    foreach ($path in ($roles | ForEach-Object { $_.Path } | Sort-Object -Unique)) {
-        $pages = @()
-        $uri = $path
-        while ($uri) {
-            $page = Invoke-MgGraphRequest -Method GET -Uri $uri -OutputType Json
-            $pages += $page
-            $uri = ($page | ConvertFrom-Json).'@odata.nextLink'
+    try {
+        foreach ($path in ($roles | ForEach-Object { $_.Path } | Sort-Object -Unique)) {
+            $pages = @()
+            $uri = $path
+            while ($uri) {
+                $page = Invoke-MgGraphRequest -Method GET -Uri $uri -OutputType Json
+                $pages += $page
+                $uri = ($page | ConvertFrom-Json).'@odata.nextLink'
+            }
+            $file = Join-Path (Get-Location) $(if ($path -like '*cloudPC*') { 'windows-365-roles.json' } else { 'intune-roles.json' })
+            "[$($pages -join ',')]" | Set-Content -LiteralPath $file -Encoding UTF8
+            Write-Host "  $file"
         }
-        $file = Join-Path (Get-Location) $(if ($path -like '*cloudPC*') { 'windows-365-roles.json' } else { 'intune-roles.json' })
-        "[$($pages -join ',')]" | Set-Content -Path $file -Encoding UTF8
-        Write-Host "  $file"
-    }
-    Write-Host '  In the app, open Backup and import and choose it there.'
+        Write-Host '  In the app, open Backup and import and choose it there.'
+    } catch { Write-Warning "The file couldn't be saved: $($_.Exception.Message) The changes to your roles are not affected." }
 }
 `;
 
@@ -784,15 +814,15 @@ if ($session.Saved -and (Confirm-Step 'Save your roles to a file, to bring the a
 const HOW_TO_GET_IDS = `
   <details class="howto">
     <summary>How do I get these from my tenant?</summary>
-    <p>You need an account that can read Intune role settings (the DeviceManagementRBAC.Read.All permission). Either way, bring the result here by choosing the file or pasting the text.</p>
+    <p>You need an account that can read Intune role settings (the ${ROLE_API.intune.toRead} permission). Either way, bring the result here by choosing the file or pasting the text.</p>
     <p><strong>In a browser:</strong> open Graph Explorer, sign in, run a GET request for the address below, and copy the response.</p>
     <pre class="code"><code>${GRAPH_BASE}/resourceOperations</code></pre>
     <p><strong>In PowerShell:</strong></p>
-    <pre class="code"><code>Connect-MgGraph -Scopes "DeviceManagementRBAC.Read.All"
+    <pre class="code"><code>Connect-MgGraph -Scopes "${ROLE_API.intune.toRead}"
 Invoke-MgGraphRequest -Method GET -Uri "${GRAPH_BASE}/resourceOperations" -OutputType Json | Set-Content resourceOperations.json -Encoding UTF8</code></pre>
     <p>To bring in the roles that already exist in your tenant, do the same with this address:</p>
     <pre class="code"><code>${GRAPH_ROOT}${ROLE_API.intune.path}</code></pre>
-    <p>Windows 365 roles have an address of their own, and need no permission IDs:</p>
+    <p>Windows 365 roles need no permission IDs. They have an address of their own, and reading them takes the ${ROLE_API.windows365.toRead} permission instead:</p>
     <pre class="code"><code>${GRAPH_ROOT}${ROLE_API.windows365.path}</code></pre>
   </details>`;
 
@@ -839,6 +869,7 @@ function openIntuneExportDialog(role) {
     eyebrow: role.live ? 'Update in Intune' : 'Create in Intune',
     title: role.name || 'Unnamed role',
     size: 'lg modal-script',
+    refresh: refreshFor(role, openIntuneExportDialog),
     body: '<div id="intune-root"></div>',
     footer: '<button class="btn btn-secondary" data-close>Close</button>',
   });
@@ -856,6 +887,7 @@ function openIntuneExportDialog(role) {
     const plan    = plans[0];
     const missing = plans.flatMap(p => p.missing);
     const unknown = plans.reduce((n, p) => n + p.unknown.length, 0);
+    const kept    = plan.update ? unlistedOf(role).filter(id => Object.hasOwn(role.live.actions, id) || liveIdsForKey(id, role).length) : [];
     const since   = role.live && (role.live.readAt ? `since it was imported on ${escHtml(formatDate(role.live.readAt))}` : 'since it was imported');
 
     root.innerHTML = `
@@ -864,7 +896,7 @@ function openIntuneExportDialog(role) {
           ${plan.changes.length
             ? `<p><strong>${plural(plan.changes.length, 'change', 'changes')}</strong> to this role ${since}:</p>${changesHtml(plan.changes)}`
             : `<p>${missing.length || unknown ? 'Nothing that can be sent' : 'Nothing in this role'} has changed ${since}, so there is nothing to update.</p>`}
-          ${role.unlisted.length ? `<p class="live-kept">Kept as ${role.unlisted.length === 1 ? 'it is' : 'they are'}, although this app doesn't list ${role.unlisted.length === 1 ? 'it' : 'them'}: ${some(role.unlisted, unlistedName)}.</p>` : ''}
+          ${kept.length ? `<p class="live-kept">Kept as ${kept.length === 1 ? 'it is' : 'they are'}, although this app doesn't list ${kept.length === 1 ? 'it' : 'them'}: ${some(kept, unlistedName)}.</p>` : ''}
         </div>` : ''}
       <div class="intune-controls">
         <div class="segmented" role="group" aria-label="Format">

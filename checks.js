@@ -8,6 +8,7 @@
 
 const REPORT_ACTION = /^view reports$/i;
 const VIEW_ACTION   = /^(read|view)\b/i;
+const SECRET        = /password|passcode|\bkeys?\b/i;   // seeing one of these is as good as using it
 
 // "You can't usefully change what you can't open": for each category, which permission lets
 // an admin see the thing, and which permissions act on it. Most categories have one "Read";
@@ -74,10 +75,11 @@ function runChecks(role, allRoles = []) {
   // ── Saved permissions this version's list doesn't have ──
   const unknown = role.unknown || [];
   if (unknown.length) {
+    const live = unknown.filter(key => liveIdsForKey(key, role).length).length;
     findings.push({
       id: 'unknown-permissions', level: 'warn',
       title: `${plural(unknown.length, 'saved permission is', 'saved permissions are')} not in this version's list`,
-      detail: `${unknown.slice(0, 4).map(permName).map(inProse).join('; ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}. This usually means the role came from a newer version of the app. They are kept in backups, but left out of the counts and of everything exported.`,
+      detail: `${unknown.slice(0, 4).map(permName).map(inProse).join('; ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}. This usually means the role came from a newer version of the app. They are kept, and shown wherever roles are compared or exported, but a script that creates the role leaves them out.${live ? ` An update in Intune leaves ${live === unknown.length ? 'them' : `the ${live} that the live role has`} as ${live === 1 ? 'it is' : 'they are'}. Removing them here takes them away there too.` : ''}`,
       fix: { label: 'Remove them', clearUnknown: true },
     });
   }
@@ -230,7 +232,7 @@ function runChecks(role, allRoles = []) {
     const more = extras.map(e => `${catLabel(e.category)} ${placeName(e.tag, tags)}: ${listActions(e.gained)}`);
     const from = [...new Set(extras.flatMap(e => e.from))].filter(r => r !== role).map(r => `"${r.name || 'Unnamed role'}"`);
     // Seeing a little more is worth knowing; being able to do more is worth a warning
-    const onlySees = extras.every(e => e.gained.every(a => VIEW_ACTION.test(a)));
+    const onlySees = extras.every(e => e.gained.every(a => VIEW_ACTION.test(a) && !SECRET.test(a)));
     findings.push({
       id: `merged:${group.key}`, level: onlySees ? 'info' : 'warn', group: group.key,
       title: `${group.name} gets more than this role gives it`,
@@ -277,12 +279,11 @@ function checksListHtml(findings) {
 }
 
 function openChecksDialog(role) {
-  let open = true;
   const dialog = openDialog({
     eyebrow: 'Checks',
     title: role.name || 'Unnamed role',
     size: 'md',
-    onClose: () => { open = false; },
+    refresh: refreshFor(role, openChecksDialog),
   });
 
   function draw() {
@@ -300,14 +301,7 @@ function openChecksDialog(role) {
         if (getActiveRole() === role) renderMainPanel();
         renderSidebar();
         draw();
-        showToast(`${finding.fix.label}: done.`, 'success', {
-          label: 'Undo',
-          onClick: () => {
-            undo();
-            render();
-            if (open) draw();
-          }
-        });
+        showToast(`${finding.fix.label}: done.`, 'success', { label: 'Undo', onClick: () => { undo(); render(); } });
       });
     });
   }

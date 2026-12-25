@@ -234,7 +234,10 @@ function openDataDialog() {
     const kept = stored(UNREADABLE_KEY);
     forget(UNREADABLE_KEY);
     dialog.body.querySelector('#data-recover').remove();
-    showToast('Removed.', '', { label: 'Undo', onClick: () => { if (kept !== null) persist(UNREADABLE_KEY, kept); } });
+    showToast('Removed.', '', { label: 'Undo', onClick: () => {
+      if (kept !== null) persist(UNREADABLE_KEY, kept);
+      if (open) openDataDialog();   // to have it offered there again
+    } });
   });
 
   const result = dialog.body.querySelector('#data-result');
@@ -299,6 +302,7 @@ function openDataDialog() {
     const known = plans.some(p => p.action !== 'add');
     say(`<strong>${plural(defs.length, 'role', 'roles')} found.</strong> Tick the ones to import.
       ${known ? 'Roles you already have are brought up to date: what changed in Intune comes in, and your own changes are kept.' : ''}
+      ${hasMorePages(data) ? '<strong>The file says that more pages follow,</strong> so there may be roles that aren\'t in it. Load those too to get the rest.' : ''}
       ${all.length > defs.length ? `<strong>${plural(all.length - defs.length, 'more role was', 'more roles were')} left out,</strong> because the file doesn't have ${all.length - defs.length === 1 ? 'its' : 'their'} permissions in full.` : ''}
       <ul class="import-list">
         ${defs.map((d, i) => `<li><label>

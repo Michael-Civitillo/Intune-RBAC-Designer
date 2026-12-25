@@ -72,7 +72,7 @@ function buildWorkbook(roles) {
       const selected = role.permissions.has(key);
       return [catLabel(cat.category), perm.action, perm.description, selected ? 'Yes' : '', selected ? (role.notes[key] || '') : ''];
     }));
-    role.unlisted.forEach(id => rows.push([UNLISTED_CATEGORY, unlistedName(id), 'Came with the role from Intune.', 'Yes', '']));
+    unlistedOf(role).forEach(id => rows.push([UNLISTED_CATEGORY, unlistedName(id), unlistedOrigin(id), 'Yes', role.notes[id] || '']));
     addTableSheet(wb, uniqueSheetName(role.name, taken), ['Category', 'Action', 'Description', 'Selected', 'Notes'], rows, {
       widths: [40, 38, 80, 10, 50],
       wrap: [1, 2, 4],
@@ -120,7 +120,7 @@ function buildWorkbook(roles) {
     { title: 'Role Name', width: 35, value: role => role.name || 'Unnamed' },
     { title: 'Kind', width: 14, value: role => serviceOf(role).name, skip: roles.every(r => r.service === roles[0].service) },
     { title: 'Total Permissions Selected', width: 28, center: true, value: role => role.permissions.size },
-    { title: "Permissions Not In This App's List", width: 34, center: true, value: role => role.unlisted.length, skip: !unlistedIn(roles).length },
+    { title: "Permissions Not In This App's List", width: 34, center: true, value: role => unlistedOf(role).length, skip: !unlistedIn(roles).length },
     { title: 'Categories With Permissions', width: 28, center: true, value: role => categoriesUsed(role).length },
     { title: 'High Impact Permissions', width: 24, center: true, value: role => highImpactKeys(role).length },
     { title: 'Things To Check', width: 16, center: true, value: role => runChecks(role, roles).length },
@@ -135,26 +135,29 @@ function buildWorkbook(roles) {
   return wb;
 }
 
-// One row for each admin group, category and scope tag: what was planned there, and what Intune's
-// merging adds to it (see access.js)
+// One row for each admin group, category and scope tag: what was planned there, what Intune's merging
+// adds to it (see access.js), and which roles all of that comes from
 function groupAccessRows(roles) {
   return analyseGroups(roles).flatMap(({ group, tags, cells }) => {
-    const held = group.grants.map(g => g.role);
     const listed = ALL_CATEGORIES.map(cat => ({
       category: cat.category,
-      items: cat.permissions.map(p => ({ name: p.action, cell: cells.get(permKey(cat.category, p.action)) })),
-      from: held.filter(r => cat.permissions.some(p => r.permissions.has(permKey(cat.category, p.action)))),
+      items: cat.permissions.map(p => {
+        const key = permKey(cat.category, p.action);
+        return { name: p.action, cell: cells.get(key), in: role => role.permissions.has(key) };
+      }),
     }));
     const unlisted = {
       category: UNLISTED_CATEGORY,
-      items: unlistedIn(held).map(id => ({ name: unlistedName(id), cell: cells.get(permKey('', id)) })),
-      from: held.filter(r => r.unlisted.length),
+      items: unlistedIn(group.grants.map(g => g.role)).map(id => ({ name: unlistedName(id), cell: cells.get(permKey('', id)), in: role => unlistedOf(role).includes(id) })),
     };
-    return [...listed, unlisted].flatMap(({ category, items, from }) => tags.flatMap(tag => {
-      const names = given => items.filter(i => i.cell?.get(tag.key) === given).map(i => i.name).join(', ');
-      if (!names(true) && !names(false)) return [];
-      return [[group.name, category, tag.key === EVERYWHERE ? 'None (everything)' : tag.name, names(true), names(false),
-        [...new Set(from.map(r => r.name || 'Unnamed'))].join(', ')]];
+    return [...listed, unlisted].flatMap(({ category, items }) => tags.flatMap(tag => {
+      const planned = items.filter(i => i.cell?.get(tag.key) === true), merged = items.filter(i => i.cell?.get(tag.key) === false);
+      if (!planned.length && !merged.length) return [];
+      const reaches = assignment => !assignment.scopeTags.length || assignment.scopeTags.some(t => sameName(t) === tag.key);
+      const from = group.grants.filter(({ role, assignment }) => (reaches(assignment) && planned.some(i => i.in(role))) || merged.some(i => i.in(role)));
+      const names = list => list.map(i => i.name).join(', ');
+      return [[group.name, category, tag.key === EVERYWHERE ? 'None (everything)' : tag.name, names(planned), names(merged),
+        [...new Set(from.map(({ role }) => role.name || 'Unnamed'))].join(', ')]];
     }));
   });
 }

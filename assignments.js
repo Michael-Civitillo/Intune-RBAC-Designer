@@ -3,10 +3,10 @@
 // Intune's "Assign role" wizard: Admin Groups, Scope (Groups) and Scope (Tags).
 // Nothing here is sent anywhere; it is documentation that travels with the exports.
 
-// A small tag editor: type a name and press Enter. `values` is edited in place.
+// A small tag editor: type a name and press Enter, or paste a list. `values` is edited in place.
 function renderChipInput(container, values, { label, placeholder, quick = [], onChange }) {
   function commit(text) {
-    const added = text.split(/[,;\n]/).map(v => v.trim()).filter(v => v && !values.includes(v));
+    const added = cleanList(text.split(/[,;\t\n]/)).filter(v => !values.includes(v));
     if (!added.length) return false;
     values.push(...added);
     onChange();
@@ -30,7 +30,8 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
       } else if (e.key === 'Tab') {
         // Straight away, so that it shows as added. The browser then moves on from the new box.
         if (commit(input.value)) draw(true); else input.value = '';
-      } else if (e.key === 'Backspace' && !input.value && values.length) {
+      } else if (e.key === 'Backspace' && !e.repeat && !input.value && values.length) {
+        // Not while the key is held down to clear the box: these are saved, and there is no Undo
         values.pop();
         onChange();
         draw(true);
@@ -38,7 +39,7 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
     });
     input.addEventListener('paste', e => {
       const text = (e.clipboardData || window.clipboardData).getData('text');
-      if (!/[,;\n]/.test(text)) return;
+      if (!/[,;\t\n]/.test(text)) return;
       e.preventDefault();
       if (commit(text)) draw(true);
     });
@@ -71,7 +72,7 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
     if (container.contains(e.relatedTarget)) return;
     const input = container.querySelector('.chip-text');
     if (!input) return;
-    if (commit(input.value)) draw(false); else input.value = '';
+    if (commit(input.value)) afterPress(() => { if (input.isConnected) draw(false); }); else input.value = '';
   });
 
   draw(false);

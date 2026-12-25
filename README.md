@@ -81,7 +81,7 @@ Everything is saved automatically as you go.
 
 <p align="center"><img src="docs/screenshots/admin-group-access.png" width="720" alt="Admin group access: a group holding two roles gets to create, delete and update apps under a scope tag where it was planned to only read them"></p>
 
-**Compare roles** — Pick two or more roles and see them side by side, with a switch to show only where they differ. **Built-in role** adds one of Microsoft's, the closest match first, which is a quick way to find out whether you need a custom role at all. The comparison can be saved as an image.
+**Compare roles** — Pick two or more roles and see them side by side, with a switch to show only where they differ. **Built-in role** adds one of Microsoft's, the closest match first, which is a quick way to find out whether you need a custom role at all. The comparison can be saved as an image, with or without what the roles have in common.
 
 ![Three roles compared side by side, showing only the permissions where they differ](docs/screenshots/compare.png)
 
@@ -127,7 +127,7 @@ Everything is saved automatically as you go.
 
 **Keyboard, screen readers and contrast themes** — Everything can be reached and used from the keyboard, with a clear outline on whatever has focus. Closing a dialog or menu puts you back on the button that opened it. Categories are headings a screen reader can jump between, and each checkbox is announced by its name, with the description after it. Windows contrast themes and the setting that turns animations off are both respected.
 
-**Small screens** — On a narrow window the role list tucks into a slide-out panel and the role's header and toolbar rearrange to fit, down to phone width.
+**Small screens** — On a narrow window the role list tucks into a slide-out panel and the role's header and toolbar rearrange to fit, down to phone width. In a short window, or zoomed in, the page scrolls as a whole, so the permissions stay within reach.
 
 **Persists locally** — Everything saves automatically on your own machine. Your roles are there next time you open the app.
 
@@ -182,7 +182,7 @@ The exe is the same page wrapped in [Electron](https://www.electronjs.org/). You
 1. On GitHub, open **Actions → Windows app → Run workflow**.
 2. Type the version, for example `1.1.0`, and run it.
 
-A few minutes later the tested exe and its checksum are on a new release page, tagged `v1.1.0`. A version such as `1.2.0-beta.1` is marked as a pre-release, so the download link at the top of this page stays with the last full release. Pushing a tag does the same thing, if you prefer:
+A few minutes later the tested exe and its checksum are on a new release page, tagged `v1.1.0`. A version such as `1.2.0-beta.1` is marked as a pre-release, so the download link at the top of this page stays with the last full release. A version can only be released once; if it has been, the run stops and says so. Pushing a tag does the same thing, if you prefer:
 
 ```
 git tag v1.1.0
@@ -258,7 +258,7 @@ If role changes need a second administrator's approval in your tenant, the scrip
 
 ### Windows 365 roles
 
-These need no permission IDs from your tenant to get started: Microsoft documents their pattern. To import existing ones, export `https://graph.microsoft.com/beta/roleManagement/cloudPC/roleDefinitions`. That also teaches the app the exact IDs your tenant uses, and brings in Microsoft's own *Cloud PC Administrator* and *Cloud PC Reader* as starting points.
+These need no permission IDs from your tenant to get started: Microsoft documents their pattern. To import existing ones, export `https://graph.microsoft.com/beta/roleManagement/cloudPC/roleDefinitions`. Reading them takes a permission of its own: sign in with `Connect-MgGraph -Scopes "RoleManagement.Read.CloudPC"`, or consent to that one in Graph Explorer. Importing them also teaches the app the exact IDs your tenant uses, and brings in Microsoft's own *Cloud PC Administrator* and *Cloud PC Reader* as starting points.
 
 Nothing is sent anywhere by the app itself. It stays offline: you run the Graph requests, and you run the script.
 

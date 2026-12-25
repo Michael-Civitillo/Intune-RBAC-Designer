@@ -1,4 +1,4 @@
-function buildComparisonTable(roles) {
+function buildComparisonTable(roles, differencesOnly) {
   const container = document.getElementById('comparison-render');
   container.innerHTML = '';
 
@@ -8,7 +8,7 @@ function buildComparisonTable(roles) {
 
   const sub = document.createElement('p');
   sub.className = 'render-subtitle';
-  sub.textContent = `Generated ${new Date().toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' })} · ${roles.length} role${roles.length !== 1 ? 's' : ''}`;
+  sub.textContent = `Generated ${new Date().toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' })} · ${plural(roles.length, 'role', 'roles')}${differencesOnly ? ' · only the permissions they differ in' : ''}`;
   container.appendChild(sub);
 
   const table = document.createElement('table');
@@ -44,7 +44,7 @@ function buildComparisonTable(roles) {
 
   // Only permissions that at least one role has; the category is named on the first of them
   compareRows(roles).sections.forEach(({ category, rows }) => {
-    rows.forEach((row, idx) => {
+    rows.filter(row => row.differs || !differencesOnly).forEach((row, idx) => {
       const tr = document.createElement('tr');
 
       const catTd = document.createElement('td');
@@ -83,13 +83,13 @@ function imageScale(width, height) {
   return scale;
 }
 
-async function exportComparisonImage(roles) {
+async function exportComparisonImage(roles, differencesOnly = false) {
   if (!roles || roles.length === 0) {
     showToast('No roles to compare.', 'error');
     return;
   }
 
-  buildComparisonTable(roles);
+  buildComparisonTable(roles, differencesOnly);
 
   const container = document.getElementById('comparison-render');
   // Temporarily make visible for rendering

@@ -203,7 +203,10 @@ function buildMenu() {
   ]);
 }
 
-// One window is enough: launching the app again brings the existing window forward.
+// One window is enough: launching the app again brings the existing window forward. For that, the
+// portable exe has to unpack itself to a folder of its own each time, or the second launch would clear
+// out the folder the first one runs from. That is "unpackDirName": true in package.json. (According to
+// electron-builder's documentation it is false, but its code treats that as if nothing were set.)
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

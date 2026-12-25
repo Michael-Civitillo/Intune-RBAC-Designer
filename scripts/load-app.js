@@ -33,6 +33,7 @@ function anything() {
 function loadApp({ saved = {}, blocked = false } = {}) {
   const store = new Map(Object.entries(saved).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
   const started = [];
+  const listeners = {};   // what the page's code wants to hear about: event name -> functions
   const context = {
     console, TextEncoder, TextDecoder, Blob, URL, setTimeout, clearTimeout, structuredClone,
     localStorage: {
@@ -54,6 +55,7 @@ function loadApp({ saved = {}, blocked = false } = {}) {
   // The few things app.js looks up as it loads
   context.document.getElementById = id => (id === 'tooltip' ? anything() : null);
   context.window = context.self = context;
+  context.addEventListener = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
   vm.createContext(context);
 
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -71,6 +73,8 @@ function loadApp({ saved = {}, blocked = false } = {}) {
   return {
     scripts,
     store,
+    // Something the window would hear about, for whatever has asked for it
+    tell(type, event = {}) { (listeners[type] || []).forEach(fn => fn(event)); },
     run(fn, ...args) {
       const result = vm.runInContext(`(${fn})(...${JSON.stringify(args)})`, context);
       if (result === undefined) return undefined;

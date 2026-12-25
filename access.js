@@ -35,7 +35,7 @@ function adminGroups(allRoles) {
 // Adds up a list of grants. Returns:
 //   tags    [{ key, name }], EVERYWHERE last
 //   cells   permKey -> Map(tag key -> true if a role gives it there, false if only merging does).
-//           A permission the app doesn't list has the key permKey('', its ID), and is only there
+//           A permission the app doesn't list has the key permKey('', its ID or name), and is only there
 //           as it was assigned: what merging does to it can't be told.
 //   extras  what merging adds: [{ tag, category, planned: [action], gained: [action], limits: [role], from: [role] }]
 //   mixed   whether some of the Intune assignments have scope tags and others have none
@@ -61,7 +61,7 @@ function combineGrants(grants) {
       if (!giver) { giver = { role, assignment, tags, keys: [] }; list.push(giver); }
       giver.keys.push(key);
     });
-    (role.unlisted || []).forEach(id => {
+    unlistedOf(role).forEach(id => {
       const key = permKey('', id);
       if (!cells.has(key)) cells.set(key, new Map());
       reach.forEach(tag => cells.get(key).set(tag, true));
@@ -131,6 +131,7 @@ function openAccessDialog(groupKey = null) {
     title: 'Admin group access',
     size: 'lg',
     body: '<div id="access-root"></div>',
+    refresh: openAccessDialog,
     onClose: () => fitWatcher.disconnect(),
   });
   const root = dialog.body.querySelector('#access-root');

@@ -48,7 +48,8 @@
     },
     "portable": {
       "artifactName": "Intune-RBAC-Designer-${version}-win-x64.${ext}",
-      "splashImage": "build/splash.bmp"
+      "splashImage": "build/splash.bmp",
+      "unpackDirName": true
     },
     "electronLanguages": [
       "en-US"

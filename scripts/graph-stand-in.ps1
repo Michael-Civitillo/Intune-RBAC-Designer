@@ -31,7 +31,8 @@ if ($env:GRAPH_MODULES) {
 } else {
     Add-Type -AssemblyName System.Net.Http
     $client = New-Object Net.Http.HttpClient
-    function Connect-MgGraph([string[]]$Scopes) { }
+    $granted = @{ Scopes = @() }
+    function Connect-MgGraph([string[]]$Scopes) { $granted.Scopes = $Scopes }
 
     # Takes the parameters the real command documents, and behaves as it does with them
     function Invoke-MgGraphRequest {
@@ -43,6 +44,8 @@ if ($env:GRAPH_MODULES) {
         if (-not $Uri.IsAbsoluteUri) { $Uri = New-Object Uri ([uri]$Base), $Uri }
         $request = New-Object Net.Http.HttpRequestMessage (New-Object Net.Http.HttpMethod $Method), $Uri
         if ($Body) { $request.Content = New-Object Net.Http.StringContent ([string]$Body), ([Text.Encoding]::UTF8), $ContentType }
+        # Not something Graph is told this way: it lets the stand-in refuse what these don't cover
+        [void]$request.Headers.TryAddWithoutValidation('x-granted-scopes', ($granted.Scopes -join ' '))
         if ($Headers) { foreach ($key in $Headers.Keys) { [void]$request.Headers.TryAddWithoutValidation($key, [string]$Headers[$key]) } }
         $response = $client.SendAsync($request).GetAwaiter().GetResult()
         $text = [Text.Encoding]::UTF8.GetString($response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult())

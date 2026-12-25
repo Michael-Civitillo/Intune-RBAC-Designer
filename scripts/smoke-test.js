@@ -112,6 +112,50 @@ async function nextExport(dir, pattern, trigger) {
   await page.click('.assign-delete');
   await page.click('#tab-permissions');
 
+  // Leaving a box redraws what is around it. A click that does the leaving still has to arrive.
+  const press = async (selector) => {
+    const box = await page.locator(selector).boundingBox();
+    await page.mouse.move(box.x + 20, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(80);   // about as long as a finger takes
+    await page.mouse.up();
+  };
+  const row = (action, part) => `.perm-row[data-cat="Managed devices"][data-action="${action}"] ${part}`;
+  await page.evaluate(() => { ['Query', 'Read'].forEach(a => togglePermission('Managed devices', a)); render(); });
+  await page.hover(row('Query', '.perm-title'));
+  await page.click(row('Query', '.perm-note-add'));
+  await press(row('Read', '.perm-desc'));   // with nothing typed, the rows below jump the furthest
+  await page.waitForTimeout(100);
+  check('a click that leaves a note arrives', await page.evaluate(() => !getActiveRole().permissions.has('Managed devices||Read')));
+  await page.evaluate(() => { togglePermission('Managed devices', 'Query'); createRole('Second'); });
+  await page.click('#btn-new-group');
+  await page.waitForSelector('.group-rename-input');
+  await page.keyboard.type('Named');
+  await press('.role-item:not(.active) .role-name');
+  await page.waitForTimeout(100);
+  const opened = await page.evaluate(() => [groups[0].name, getActiveRole().name]);
+  check('a click that leaves a folder name arrives', opened.join() === 'Named,Smoke Test Role', opened.join());
+  await page.evaluate(() => { deleteGroup(groups[0].id); deleteRole(roles.find(r => r.name === 'Second').id); hideToast(); });
+
+  // Zoomed in as far as people do on a small laptop, the permissions still have to be within reach
+  const reach = await app.evaluate(async ({ BrowserWindow }) => {
+    const [win] = BrowserWindow.getAllWindows(), size = win.getContentSize();
+    win.setContentSize(1366, 700);
+    win.webContents.setZoomFactor(2);
+    await new Promise(r => setTimeout(r, 400));
+    const seen = await win.webContents.executeJavaScript(`(() => {
+      const panel = document.getElementById('main-panel'), pane = document.getElementById('permissions-pane');
+      panel.scrollTop = 1e6;
+      const seen = Math.min(innerHeight, pane.getBoundingClientRect().bottom) - pane.getBoundingClientRect().top;
+      panel.scrollTop = 0;
+      return Math.round(seen);
+    })()`);
+    win.webContents.setZoomFactor(1);
+    win.setContentSize(...size);
+    return seen;
+  });
+  check('the permissions are within reach at 200% zoom', reach >= 120, `${reach} px of the list`);
+
   // A dialog that opens without taking the keyboard leaves it stranded on the page behind. Windows'
   // setting to turn animations off has broken this before.
   for (const reducedMotion of ['no-preference', 'reduce']) {
@@ -196,12 +240,21 @@ async function nextExport(dir, pattern, trigger) {
 
   await page.screenshot({ path: path.join(path.dirname(exe), '..', 'smoke-test.png') }).catch(() => {});
   check('no script errors', pageErrors.length === 0, pageErrors.join(' | '));
-  await app.close();
+
+  // Closed the way a person does it, in the middle of typing something
+  await page.hover('.perm-row[data-cat="Audit data"][data-action="Read"] .perm-title');
+  await page.click('.perm-row[data-cat="Audit data"][data-action="Read"] .perm-note-add');
+  await page.keyboard.type('Ticket 42');
+  const closed = app.waitForEvent('close');
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await closed;
 
   // Roles are saved on this PC and must still be there next time
   ({ app, page } = await launch());
   const names = await page.$$eval('.role-item .role-name', els => els.map(e => e.textContent));
   check('roles are still there after a restart', names.length === 1 && names[0] === 'Smoke Test Role', JSON.stringify(names));
+  const note = await page.evaluate(() => roles[0]?.notes['Audit data||Read']);
+  check('and so is what was being typed', note === 'Ticket 42', String(note));
   await page.evaluate(() => { localStorage.clear(); });
   await app.close();
 
