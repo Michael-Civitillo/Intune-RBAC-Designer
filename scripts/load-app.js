@@ -29,7 +29,8 @@ function anything() {
   });
 }
 
-function loadApp({ saved = {} } = {}) {
+// `saved` is what the browser's storage holds; `blocked` is a browser that lets no site use it
+function loadApp({ saved = {}, blocked = false } = {}) {
   const store = new Map(Object.entries(saved).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
   const started = [];
   const context = {
@@ -49,6 +50,7 @@ function loadApp({ saved = {} } = {}) {
     ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: () => 0,
   };
+  if (blocked) Object.defineProperty(context, 'localStorage', { get() { throw new Error('SecurityError'); } });
   // The few things app.js looks up as it loads
   context.document.getElementById = id => (id === 'tooltip' ? anything() : null);
   context.window = context.self = context;
@@ -61,9 +63,9 @@ function loadApp({ saved = {} } = {}) {
   // What the page does as it opens, minus the drawing
   vm.runInContext(`
     render = renderSidebar = renderMainPanel = closeDialog = hideToast = () => {};
-    showToast = (text, type) => { lastToast = { text, type }; };
+    showToast = (text, type, action) => { lastToast = { text, type, action }; };
     var lastToast = null;
-    loadGraphIds(); loadState(); recogniseUnlisted();
+    loadGraphIds(); loadState(); recogniseAll();
   `, context);
 
   return {

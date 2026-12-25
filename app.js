@@ -303,38 +303,66 @@ function reviveAll(data) {
   const revived = reviveGroups(Array.isArray(data) ? [] : data.groups);
   const rawRoles = Array.isArray(data) ? data : (Array.isArray(data.roles) ? data.roles : []);
   const list = rawRoles.map(r => reviveRole(r, revived.ids)).filter(Boolean);
+  // Only one role can stand for a live role in Intune. Updates from two would undo each other.
+  const linked = new Set();
+  list.filter(r => r.live).forEach(r => { if (linked.has(r.live.id)) r.live = null; else linked.add(r.live.id); });
   return { groups: revived.groups, roles: list, skipped: rawRoles.length - list.length };
 }
 
 let savedCount = 0;   // goes up with every save, so results worked out from the roles can be reused until then
 let savedText  = null; // what this window last saved or loaded
 
-// Writes something to the browser's storage, which refuses once the app has used up its share.
-// Returns whether it worked.
-function persist(key, text) {
-  try { localStorage.setItem(key, text); return true; } catch { return false; }
-}
+// The browser's storage. It refuses to take more once the app has used up its share, and a browser
+// that is set to block site data doesn't even let the app look. Nothing may fail because of that,
+// so all of the app goes through these.
+function stored(key)  { try { return localStorage.getItem(key); } catch { return null; } }
+function forget(key)  { try { localStorage.removeItem(key); } catch { /* then there is nothing to forget */ } }
+// Returns whether it worked
+function persist(key, text) { try { localStorage.setItem(key, text); return true; } catch { return false; } }
+function storageBlocked()   { try { return localStorage.length < 0; } catch { return true; } }
 
-// Why the roles can't be saved right now, if they can't. A bar across the top says so until they can.
+// Why the roles can't be saved right now, if they can't. A bar across the top says so until they
+// can, with a button for the best that can be done about it.
 let saveProblem = '';
 const SAVE_PROBLEMS = {
-  full: 'The storage this app may use on this PC is full. Save a backup file before you close this window, or they will be lost.',
-  overtaken: 'Another window of this app has changed your roles in the meantime. Save a backup file here, reload this page, and bring the file back in.',
+  full: { text: 'The storage this app may use on this PC is full. Save a backup file before you close this window, or they will be lost.' },
+  blocked: { text: 'This browser is set to keep sites from storing anything. Save a backup file before you close or reload this page, or they will be lost.' },
+  overtaken: { text: 'Another window of this app has changed your roles in the meantime. Save a backup file here, reload this page, and bring the file back in.' },
+  unreadable: {
+    text: "What was saved before couldn't be read in full. Save it as a file to keep it. After that, the app can save again.",
+    button: 'Save it as a file',
+    act: () => { downloadUnreadable(unreadableText); setSaveProblem('handedOver'); },
+  },
+  // A page never hears whether a download arrived, and what is being saved over was the only copy.
+  // So the user has to say.
+  handedOver: {
+    text: 'Check that you have the file. Then the app can save again, over what was there before.',
+    button: 'Save it as a file',
+    act: () => downloadUnreadable(unreadableText),
+    confirm: () => { unreadableText = null; saveState(); },
+  },
 };
 function setSaveProblem(problem) {
   saveProblem = problem;
   const bar = document.getElementById('save-problem');
   if (!bar) return;
   bar.hidden = !problem;
-  document.getElementById('save-problem-text').textContent = SAVE_PROBLEMS[problem] || '';
+  if (!problem) return;
+  document.getElementById('save-problem-text').textContent = SAVE_PROBLEMS[problem].text;
+  document.getElementById('btn-save-problem').textContent = SAVE_PROBLEMS[problem].button || 'Save backup file';
+  document.getElementById('btn-save-confirm').hidden = !SAVE_PROBLEMS[problem].confirm;
 }
+function solveSaveProblem()   { (SAVE_PROBLEMS[saveProblem]?.act || saveBackupFile)(); }
+function confirmSaveProblem() { SAVE_PROBLEMS[saveProblem]?.confirm?.(); }
 
 function saveState() {
   savedCount++;
+  if (storageBlocked()) { setSaveProblem('blocked'); return; }
+  if (unreadableText !== null) { if (saveProblem !== 'handedOver') setSaveProblem('unreadable'); return; }
   // Never over something this window hasn't seen. It follows what other windows save, but can't
   // while it has changes of its own that were refused.
-  const stored = localStorage.getItem(STORAGE_KEY);
-  if (stored !== null && stored !== savedText) { setSaveProblem('overtaken'); return; }
+  const current = stored(STORAGE_KEY);
+  if (current !== null && current !== savedText) { setSaveProblem('overtaken'); return; }
 
   const data = {
     version: SAVE_VERSION,
@@ -354,15 +382,31 @@ let loadProblem = '';
 // Saved data the app could not read is set aside under its own key rather than lost: the next
 // save would otherwise overwrite it. "Backup and import" offers it back as a file.
 const UNREADABLE_KEY = `${STORAGE_KEY}.unreadable`;
+// Where that fails, it is still the only copy there is, and nothing is saved over it until it has
+// been kept as a file
+let unreadableText = null;
 
-function keepUnreadable(raw) { return persist(UNREADABLE_KEY, raw); }
+// Returns what to tell the user about it
+function setAside(raw) {
+  const earlier = stored(UNREADABLE_KEY);
+  if ((earlier === null || earlier === raw) && persist(UNREADABLE_KEY, raw)) {
+    return ' The original data has been kept: open Backup and import to save it as a file.';
+  }
+  unreadableText = raw;
+  setSaveProblem('unreadable');
+  return '';
+}
+
+function downloadUnreadable(text) {
+  downloadFile(`Intune-RBAC-Designer-unreadable-${todayStamp()}.txt`, text, 'text/plain');
+}
 
 // The app can be open in two browser tabs at once. Each works on a copy of its own and saves all of
 // it, so a tab that didn't take over what the other one saved would undo it with its next save.
 // Everything done here is saved as it happens, so there is nothing in this copy to lose.
 function followOtherWindow() {
   if (!idsUnsaved) loadGraphIds();
-  const raw = localStorage.getItem(STORAGE_KEY);
+  const raw = stored(STORAGE_KEY);
   // Nothing there means that the site's data was cleared. What is in this window may be all there is.
   if (raw === null || raw === savedText || saveProblem) return;
   const active = activeRoleId;
@@ -371,7 +415,7 @@ function followOtherWindow() {
   closeDialog();
   hideToast();
   loadState();
-  recogniseUnlisted();
+  recogniseAll();
   if (roles.some(r => r.id === active)) activeRoleId = active;
   savedCount++;
   render();
@@ -385,27 +429,26 @@ function initOtherWindow() {
 }
 
 function loadState() {
-  const raw = localStorage.getItem(STORAGE_KEY);
+  const raw = stored(STORAGE_KEY);
   savedText = raw;
   if (!raw) return;
-  const where = kept => (kept ? ' The original data has been kept: open Backup and import to save it as a file.' : '');
   try {
     // Handles every format so far, including the first one: a plain array of roles
     const revived = reviveAll(JSON.parse(raw));
     groups = revived.groups;
     roles  = revived.roles;
     if (revived.skipped) {
-      loadProblem = `${plural(revived.skipped, 'saved role', 'saved roles')} couldn't be read and ${revived.skipped === 1 ? 'was' : 'were'} left out.${where(keepUnreadable(raw))}`;
+      loadProblem = `${plural(revived.skipped, 'saved role', 'saved roles')} couldn't be read and ${revived.skipped === 1 ? 'was' : 'were'} left out.${setAside(raw)}`;
     }
   } catch {
     roles = []; groups = [];
-    loadProblem = `Your saved roles couldn't be read, so the app has started empty.${where(keepUnreadable(raw))}`;
+    loadProblem = `Your saved roles couldn't be read, so the app has started empty.${setAside(raw)}`;
   }
   if (roles.length > 0) activeRoleId = roles[0].id;
 }
 
 function loadViewPrefs() {
-  showDescriptions = localStorage.getItem(SHOW_DESC_KEY) !== '0';
+  showDescriptions = stored(SHOW_DESC_KEY) !== '0';
 }
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
@@ -2030,10 +2073,10 @@ function applyDarkMode(dark, remember = false) {
 
 function loadDarkMode() {
   const system = window.matchMedia('(prefers-color-scheme: dark)');
-  const saved  = localStorage.getItem(DARK_MODE_KEY);
+  const saved  = stored(DARK_MODE_KEY);
   applyDarkMode(saved !== null ? saved === '1' : system.matches);
   system.addEventListener('change', e => {
-    if (localStorage.getItem(DARK_MODE_KEY) === null) applyDarkMode(e.matches);
+    if (stored(DARK_MODE_KEY) === null) applyDarkMode(e.matches);
   });
 }
 
@@ -2053,12 +2096,12 @@ function setSidebarWidth(width, remember = true) {
   document.getElementById('sidebar-resize-handle')
     .setAttribute('aria-valuenow', clamped ?? Math.round(sidebar.getBoundingClientRect().width));
   if (!remember) return;
-  if (clamped === null) localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+  if (clamped === null) forget(SIDEBAR_WIDTH_KEY);
   else persist(SIDEBAR_WIDTH_KEY, clamped);
 }
 
 function loadSidebarWidth() {
-  setSidebarWidth(parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10) || null, false);
+  setSidebarWidth(parseInt(stored(SIDEBAR_WIDTH_KEY), 10) || null, false);
 }
 
 function initSidebarResize() {
@@ -2134,7 +2177,8 @@ document.addEventListener('DOMContentLoaded', () => {
   loadViewPrefs();
   loadGraphIds();
   loadState();
-  recogniseUnlisted();
+  recogniseAll();
+  if (storageBlocked()) setSaveProblem('blocked');
 
   initSidebarResize();
   initShortcuts();
@@ -2142,7 +2186,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initMenu();
   initToast();
   initOtherWindow();
-  document.getElementById('btn-save-problem').addEventListener('click', saveBackupFile);
+  document.getElementById('btn-save-problem').addEventListener('click', solveSaveProblem);
+  // Not the second click of a double-click on the button that was there before the bar moved
+  document.getElementById('btn-save-confirm').addEventListener('click', e => { if (e.detail < 2) confirmSaveProblem(); });
 
   document.getElementById('btn-dark-mode').addEventListener('click', () => {
     applyDarkMode(document.documentElement.getAttribute('data-theme') !== 'dark', true);

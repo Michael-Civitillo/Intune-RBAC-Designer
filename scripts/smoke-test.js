@@ -99,6 +99,19 @@ async function nextExport(dir, pattern, trigger) {
   const stats = (await page.textContent('#perm-stats')).replace(/\s+/g, ' ').trim();
   check('create a role and tick a permission', stats.startsWith('1 of 255 permissions selected'), stats);
 
+  // Filling in an assignment with nothing but Tab in between
+  await page.click('#tab-assignments');
+  await page.click('#btn-add-assignment');
+  await page.focus('[data-field="adminGroups"] .chip-text');
+  for (const [name, stops] of [['SG-Admins', 1], ['SG-Devices', 3], ['North', 2]]) {
+    await page.keyboard.type(name);
+    for (let i = 0; i < stops; i++) await page.keyboard.press('Tab');
+  }
+  const typed = await page.evaluate(() => JSON.parse(localStorage.getItem('intuneRbacRoles')).roles[0].assignments[0]);
+  check('names left with Tab are saved', JSON.stringify([typed.adminGroups, typed.scopeGroups, typed.scopeTags]) === '[["SG-Admins"],["SG-Devices"],["North"]]', JSON.stringify(typed));
+  await page.click('.assign-delete');
+  await page.click('#tab-permissions');
+
   // A dialog that opens without taking the keyboard leaves it stranded on the page behind. Windows'
   // setting to turn animations off has broken this before.
   for (const reducedMotion of ['no-preference', 'reduce']) {

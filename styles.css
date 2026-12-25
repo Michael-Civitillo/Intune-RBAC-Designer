@@ -277,6 +277,7 @@ kbd {
   font-size: 13.5px;
   color: var(--text);
 }
+.save-problem-actions { display: flex; gap: 8px; }
 
 /* ── Sidebar ───────────────────────────────────────────────────────────────── */
 .sidebar {

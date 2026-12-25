@@ -95,7 +95,7 @@ Everything is saved automatically as you go.
 
 ### Share it and keep it
 
-**Undo instead of "Are you sure?"** — Deleting a role or folder happens straight away, with an **Undo** button in the notification that puts it back exactly where it was. Importing roles and restoring a backup can be undone too; anything you did in the meantime stays.
+**Undo instead of "Are you sure?"** — Deleting a role or folder happens straight away, with an **Undo** button in the notification that puts it back exactly where it was. Importing roles and restoring a backup can be undone too, and what you have done to your roles in the meantime stays.
 
 **Export to Excel** — One workbook with a sheet per role, the planned assignments, what each admin group ends up with, what has changed in roles that are live in Intune, and a summary. Selected permissions are highlighted green and carry their notes, and every sheet can be filtered. Ready to share with your team or attach to a change request.
 
@@ -182,7 +182,7 @@ The exe is the same page wrapped in [Electron](https://www.electronjs.org/). You
 1. On GitHub, open **Actions → Windows app → Run workflow**.
 2. Type the version, for example `1.1.0`, and run it.
 
-A few minutes later the tested exe and its checksum are on a new release page, tagged `v1.1.0`. Pushing a tag does the same thing, if you prefer:
+A few minutes later the tested exe and its checksum are on a new release page, tagged `v1.1.0`. A version such as `1.2.0-beta.1` is marked as a pre-release, so the download link at the top of this page stays with the last full release. Pushing a tag does the same thing, if you prefer:
 
 ```
 git tag v1.1.0
@@ -270,11 +270,11 @@ Roles and folders are saved to `localStorage` under the key `intuneRbacRoles`. T
 
 The Windows app and the browser version each keep their own copy; they don't share roles. A backup file is how you move between them. Two browser tabs do share theirs, and keep up with each other.
 
-If the storage is ever full, a bar across the top says that your changes aren't being saved, and offers to save them as a backup file.
+If the storage is ever full, or the browser is set to keep sites from storing anything, a bar across the top says that your changes aren't being saved, and offers to save them as a backup file.
 
 Data format is versioned — the app handles migrating from older saves automatically.
 
-If saved data ever can't be read, the app says so when it starts, loads everything it can, and sets the original aside instead of overwriting it. **Backup and import** then offers it back as a file.
+If saved data ever can't be read, the app says so when it starts, loads everything it can, and sets the original aside instead of overwriting it. **Backup and import** then offers it back as a file. If there is no room for that, nothing is saved over the original until you have saved it as a file and confirmed that you have it.
 
 ---
 

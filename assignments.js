@@ -27,6 +27,9 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
       if ((e.key === 'Enter' || e.key === ',' || e.key === ';') && input.value.trim()) {
         e.preventDefault();
         if (commit(input.value)) draw(true); else input.value = '';
+      } else if (e.key === 'Tab') {
+        // Straight away, so that it shows as added. The browser then moves on from the new box.
+        if (commit(input.value)) draw(true); else input.value = '';
       } else if (e.key === 'Backspace' && !input.value && values.length) {
         values.pop();
         onChange();
@@ -39,14 +42,6 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
       e.preventDefault();
       if (commit(text)) draw(true);
     });
-    // Leaving the box keeps whatever was typed. If focus is only moving to one of this
-    // editor's own buttons, that button's handler takes care of it instead, so the button
-    // is not redrawn out from under the click.
-    input.addEventListener('blur', e => {
-      if (container.contains(e.relatedTarget)) return;
-      if (commit(input.value)) draw(false);
-    });
-
     container.querySelector('.chip-input').addEventListener('click', e => {
       const remove = e.target.closest('.chip-remove');
       if (remove) {
@@ -68,6 +63,16 @@ function renderChipInput(container, values, { label, placeholder, quick = [], on
 
     if (refocus) container.querySelector('.chip-text').focus();
   }
+
+  // Leaving the editor keeps whatever was typed. Going from the box to one of the editor's own
+  // buttons isn't leaving: the button sees to it when it is clicked, and must not be redrawn out
+  // from under the click before that.
+  container.addEventListener('focusout', e => {
+    if (container.contains(e.relatedTarget)) return;
+    const input = container.querySelector('.chip-text');
+    if (!input) return;
+    if (commit(input.value)) draw(false); else input.value = '';
+  });
 
   draw(false);
 }

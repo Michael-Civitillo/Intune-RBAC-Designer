@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to publish as a release, for example 1.2.0. Leave empty for a test build only.'
+        description: 'Version to publish as a release, for example 1.2.0, or 1.2.0-beta.1 for a pre-release. Leave empty for a test build only.'
         required: false
         type: string
 
@@ -166,8 +166,12 @@ jobs:
             # add the tested files to it rather than failing.
             gh release upload "$tag" release/*.exe release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
+            # A version like 1.2.0-beta.1 is for trying out. Marked as a pre-release it doesn't become
+            # the latest release, which is where the README sends everybody.
+            kind=()
+            if [[ "$VERSION" == *-* ]]; then kind=(--prerelease); fi
             # Creates the tag at this commit if it does not exist yet
-            gh release create "$tag" release/*.exe release/SHA256SUMS.txt \
+            gh release create "$tag" release/*.exe release/SHA256SUMS.txt "${kind[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Intune RBAC Designer ${VERSION}" \

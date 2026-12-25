@@ -72,12 +72,46 @@ function readBackup(data) {
   };
 }
 
+// `role` as it was before a change, with the edits made to it since then. `changed` is a copy of what
+// the change made of it, and `now` what has become of that.
+function withEditsSince(role, changed, now) {
+  const items = (was, then, since) => {
+    const had = new Set(then), has = new Set(since);
+    return [...new Set([...[...was].filter(x => has.has(x) || !had.has(x)), ...[...has].filter(x => !had.has(x))])];
+  };
+  // A field goes back to what it was unless it has been edited. In a list, that is up to each entry.
+  const carry = (was, then, since, fields) => ({
+    ...was,
+    ...Object.fromEntries(fields.map(f => [f, Array.isArray(was[f]) ? items(was[f], then[f], since[f]) : then[f] === since[f] ? was[f] : since[f]])),
+  });
+
+  const notes = { ...role.notes };
+  Object.keys({ ...changed.notes, ...now.notes }).forEach(key => {
+    if (changed.notes[key] === now.notes[key]) return;
+    if (now.notes[key]) notes[key] = now.notes[key]; else delete notes[key];
+  });
+  const find = (from, a) => from.assignments.find(x => x.id === a.id);
+  const assignments = role.assignments.filter(a => find(now, a) || !find(changed, a)).map(a => {
+    const then = find(changed, a), since = find(now, a);
+    return then && since ? carry(a, then, since, ['name', 'description', 'adminGroups', 'scopeGroups', 'scopeTags']) : a;
+  }).concat(now.assignments.filter(a => !find(changed, a) && !find(role, a)));
+  return {
+    ...carry(role, changed, now, ['name', 'description', 'groupId', 'reviewed', 'unlisted', 'unknown']),
+    permissions: new Set(items(role.permissions, changed.permissions, now.permissions)),
+    notes, assignments,
+  };
+}
+
 // Makes a change to many roles at once, and returns a function that takes it back. That undoes
 // what the change did and nothing else: whatever was made or edited since then stays.
 function undoable(change) {
   const before = { roles: roles.slice(), groups: groups.slice(), active: activeRoleId };
   change();
   const after = { roles: roles.slice(), groups: groups.slice(), active: activeRoleId };
+  // The roles that took the place of an earlier one, as they are now
+  const copies = new Map(after.roles.filter(r => !before.roles.includes(r) && before.roles.some(b => b.id === r.id)).map(r => [r, {
+    ...r, permissions: new Set(r.permissions), notes: { ...r.notes }, assignments: structuredClone(r.assignments),
+  }]));
   searchQuery = ''; filterMode = 'all';
   saveState();
   render();
@@ -90,7 +124,15 @@ function undoable(change) {
       const back = was.filter(x => kept.includes(x) || !became.includes(x));
       return [...back, ...kept.filter(x => !back.includes(x))];
     };
-    roles  = takeBack(roles, before.roles, after.roles);
+    const replaced = new Map(roles.filter(r => copies.has(r)).map(r => [r.id, r]));
+    roles = takeBack(roles, before.roles, after.roles).map(r => {
+      const now = replaced.get(r.id);
+      if (!now) return r;
+      // If an ID has got another name since, that isn't an edit
+      recognise(now);
+      [r, copies.get(now)].forEach(x => recognise(x, now.live?.actions));
+      return withEditsSince(r, copies.get(now), now);
+    });
     // A folder that came with the change stays if something has been put in it since. (One from a
     // backup made here has the ID of a folder that is coming back, and isn't needed for that.)
     groups = takeBack(groups, before.groups, after.groups,
@@ -114,12 +156,12 @@ function restoreBackup(backup, mode) {
       // Only one role can stand for a live role in Intune, and the one already here keeps doing so.
       const folderFor = new Map(backup.groups.map(g => [g.id, ensureGroup(g.name).id]));
       const linked    = new Set(roles.filter(r => r.live).map(r => r.live.id));
-      backup.roles.forEach(r => {
-        const live = r.live && !linked.has(r.live.id) ? r.live : null;
-        if (live) linked.add(live.id);
-        roles.push({ ...r, id: uid(), groupId: folderFor.get(r.groupId) || null, live });
-      });
+      backup.roles.forEach(r => roles.push({
+        ...r, id: uid(), groupId: folderFor.get(r.groupId) || null,
+        live: r.live && !linked.has(r.live.id) ? r.live : null,
+      }));
     }
+    roles.forEach(role => recognise(role));   // the backup may be from before the IDs were loaded
     activeRoleId = (mode === 'replace' ? roles[0] : roles[roles.length - backup.roles.length])?.id || activeRoleId;
   });
   showToast(mode === 'replace'
@@ -149,7 +191,7 @@ function openDataDialog() {
         <button class="btn btn-secondary" id="data-backup" ${roles.length ? '' : 'disabled'}>${icon(ICON.download, 15)} Save backup file</button>
       </section>
 
-      ${localStorage.getItem(UNREADABLE_KEY) === null ? '' : `
+      ${stored(UNREADABLE_KEY) === null ? '' : `
       <section class="data-section" id="data-recover">
         <h3>Saved data that couldn't be read</h3>
         <p>When the app last started, some of what was saved on this PC couldn't be read. It was set aside rather than deleted. Save it as a file to keep it or to send to whoever supports this app, then remove it from here.</p>
@@ -183,14 +225,14 @@ function openDataDialog() {
   });
 
   dialog.body.querySelector('#data-recover-save')?.addEventListener('click', () => {
-    downloadFile(`Intune-RBAC-Designer-unreadable-${todayStamp()}.txt`, localStorage.getItem(UNREADABLE_KEY) || '', 'text/plain');
+    downloadUnreadable(stored(UNREADABLE_KEY) || '');
     showToast('File saved.', 'success');
   });
   dialog.body.querySelector('#data-recover-discard')?.addEventListener('click', () => {
-    const kept = localStorage.getItem(UNREADABLE_KEY);
-    localStorage.removeItem(UNREADABLE_KEY);
+    const kept = stored(UNREADABLE_KEY);
+    forget(UNREADABLE_KEY);
     dialog.body.querySelector('#data-recover').remove();
-    showToast('Removed.', '', { label: 'Undo', onClick: () => { if (kept !== null) keepUnreadable(kept); } });
+    showToast('Removed.', '', { label: 'Undo', onClick: () => { if (kept !== null) persist(UNREADABLE_KEY, kept); } });
   });
 
   const result = dialog.body.querySelector('#data-result');
@@ -222,12 +264,11 @@ function openDataDialog() {
     const read  = readResourceOperations(data);
     const found = Object.keys(read.ids).length;
     if (!found) { say("That looks like Intune's permission list, but none of its entries matched a permission this app knows.", 'error'); return; }
-    graphIds = { ids: { ...graphIds.ids, ...read.ids }, others: { ...graphIds.others, ...read.others }, loadedAt: new Date().toISOString(), source };
-    const kept = saveGraphIds();
-    if (recogniseUnlisted()) render();
+    const kept = addGraphIds(read, source);
+    if (recogniseAll()) render();
     drawGraphStatus();
     say(`<strong>Permission IDs loaded.</strong> Matched ${found} of the ${asList(data).length} entries in the file.
-      ${kept ? '' : ' They couldn\'t be saved, because the storage this app may use on this PC is full, so they are gone when you close this window.'}
+      ${kept ? '' : ' They couldn\'t be saved, though, so they are gone when you close this window.'}
       ${read.incomplete ? ' The file says more pages follow; load those too to get the rest.' : ''}
       You can now use <em>Create in Intune</em> on any role, or bring in a roleDefinitions export.`, 'ok');
   }
@@ -241,7 +282,7 @@ function openDataDialog() {
       say("<strong>These are roles exported from Intune.</strong> To read them the app first needs Intune's permission IDs. Load those (see below), then choose this file again.", 'warn');
       return;
     }
-    if (recogniseUnlisted()) render();   // reading Windows 365 roles teaches the app their IDs
+    if (recogniseAll()) render();   // reading Windows 365 roles teaches the app their IDs
 
     const plans = defs.map(importPlan);
     const about = (def, { action, role }) => {

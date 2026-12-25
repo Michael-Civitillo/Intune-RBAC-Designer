@@ -12,7 +12,10 @@
   <!-- ── Shown while saving fails; see setSaveProblem() ── -->
   <div class="save-problem" id="save-problem" role="alert" hidden>
     <span><strong>Your changes aren't being saved.</strong> <span id="save-problem-text"></span></span>
-    <button class="btn btn-secondary btn-sm" id="btn-save-problem">Save backup file</button>
+    <div class="save-problem-actions">
+      <button class="btn btn-secondary btn-sm" id="btn-save-problem">Save backup file</button>
+      <button class="btn btn-secondary btn-sm" id="btn-save-confirm" hidden>I have the file</button>
+    </div>
   </div>
 
   <!-- ── Top bar (small screens only) ── -->
