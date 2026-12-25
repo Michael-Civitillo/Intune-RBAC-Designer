@@ -177,13 +177,14 @@ function openCompareDialog() {
     const mine  = roles.filter(r => compareIds.has(r.id) && r.service === 'intune');
     const against = mine.find(r => r === getActiveRole()) || mine[0] || roles.find(r => r.service === 'intune');
     const matches = against ? closestBuiltIns(against) : BUILT_IN_FOR_COMPARE.map(builtIn => ({ builtIn }));
+    const size    = against ? against.permissions.size : 0;
     openMenu(anchor, matches.filter(m => !compareIds.has(m.builtIn.id)).map((m, i) => ({
       label: m.builtIn.name,
-      hint: against && against.permissions.size
-        ? `${i === 0 && m.shared ? 'Closest match. ' : ''}Has ${m.shared} of the ${against.permissions.size} in ${against.name || 'your role'}, and ${m.extra} more`
+      hint: size
+        ? `${i === 0 && m.shared ? 'Closest match: has' : 'Has'} ${m.shared || 'none'} of them, and ${m.extra} more`
         : plural(m.builtIn.permissions.size, 'permission', 'permissions'),
-      onSelect: () => { compareIds.add(m.builtIn.id); draw(); root.querySelector('#compare-add-builtin')?.focus(); },
-    })));
+      onSelect: () => { compareIds.add(m.builtIn.id); redraw(root, draw); },
+    })), size ? `${against.name || 'Your role'} has ${plural(size, 'permission', 'permissions')}. The built-in roles by how well they cover ${size === 1 ? 'it' : 'them'}:` : '');
   }
 
   function draw() {
@@ -197,7 +198,7 @@ function openCompareDialog() {
       <div class="compare-controls">
         <div class="compare-pick" role="group" aria-label="Roles to compare">
           ${[...roles, ...chosen.filter(r => r.builtIn)].map(r => `<button class="chip-toggle${compareIds.has(r.id) ? ' on' : ''}" data-id="${escAttr(r.id)}" aria-pressed="${compareIds.has(r.id)}">
-            <span class="role-icon ${hueClass(r.id)}">${escHtml(initials(r.name))}</span>${escHtml(r.name || 'Unnamed role')}${r.builtIn ? '<em>Built-in</em>' : ''}</button>`).join('')}
+            <span class="role-icon ${hueClass(r.id)}" aria-hidden="true">${escHtml(initials(r.name))}</span><span class="chip-name">${escHtml(r.name || 'Unnamed role')}</span>${r.builtIn ? '<em>Built-in</em>' : ''}</button>`).join('')}
           ${chosen.filter(r => r.builtIn).length < BUILT_IN_FOR_COMPARE.length ? `<button class="chip-add" id="compare-add-builtin" aria-haspopup="menu" aria-expanded="false">${icon(ICON.plus, 12, 'stroke-width="2.6"')}Built-in role</button>` : ''}
         </div>
         <div class="compare-options">
@@ -215,17 +216,17 @@ function openCompareDialog() {
         ? '<div class="compare-empty">Pick at least two roles above.</div>'
         : visible.length === 0
           ? `<div class="compare-empty">${compareDiffOnly && shared ? 'These roles grant exactly the same permissions.' : 'None of these roles has any permissions yet.'}</div>`
-          : `<div class="compare-table-wrap"><table class="compare-table">
+          : `<div class="compare-table-wrap" tabindex="0" role="region" aria-label="Comparison"><table class="compare-table">
               <thead><tr>
-                <th class="compare-perm-head">Permission</th>
-                ${chosen.map(r => `<th class="compare-role-head" title="${escAttr(r.name)}"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.builtIn ? 'Built-in · ' : ''}${r.permissions.size}</em></th>`).join('')}
+                <th class="compare-perm-head" scope="col">Permission</th>
+                ${chosen.map(r => `<th class="compare-role-head" scope="col"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.builtIn ? 'Built-in · ' : ''}${r.permissions.size}</em></th>`).join('')}
               </tr></thead>
               <tbody>
                 ${visible.map(s => `
-                  <tr class="compare-cat"><th colspan="${chosen.length + 1}">${escHtml(s.category)}</th></tr>
+                  <tr class="compare-cat"><th scope="colgroup" colspan="${chosen.length + 1}">${escHtml(s.category)}</th></tr>
                   ${s.rows.map(row => `<tr class="${row.differs ? 'differs' : ''}">
-                    <td class="compare-perm">${escHtml(row.action)}${isDestructive(row.category, row.action) ? `<span class="perm-flag">${icon(ICON.alert, 11, 'stroke-width="2.4"')}High impact</span>` : ''}</td>
-                    ${row.cells.map(on => `<td class="compare-cell${on ? ' yes' : ''}">${on ? icon(ICON.check, 15, 'stroke-width="2.8"') : ''}</td>`).join('')}
+                    <th scope="row" class="compare-perm">${escHtml(row.action)}${isDestructive(row.category, row.action) ? `<span class="perm-flag">${icon(ICON.alert, 11, 'stroke-width="2.4"')}High impact</span>` : ''}</th>
+                    ${row.cells.map(on => `<td class="compare-cell${on ? ' yes' : ''}">${on ? `${icon(ICON.check, 15, 'stroke-width="2.8"')}<span class="visually-hidden">Yes</span>` : ''}</td>`).join('')}
                   </tr>`).join('')}`).join('')}
               </tbody>
             </table></div>`}`;
@@ -234,15 +235,14 @@ function openCompareDialog() {
       btn.addEventListener('click', () => {
         const { id } = btn.dataset;
         compareIds.has(id) ? compareIds.delete(id) : compareIds.add(id);
-        draw();
-        // The chips were redrawn; the keyboard stays where it was (or, for a chip that went, close by)
-        (root.querySelector(`.chip-toggle[data-id="${CSS.escape(id)}"]`) || root.querySelector('#compare-add-builtin'))?.focus();
+        // A built-in role's chip goes when it is dropped; the button that brings it back is next to it
+        if (!redraw(root, draw)) root.querySelector('#compare-add-builtin')?.focus();
       });
     });
     root.querySelector('#compare-add-builtin')?.addEventListener('click', e => offerBuiltIns(e.currentTarget));
     root.querySelector('#compare-diff-only').addEventListener('change', e => {
       compareDiffOnly = e.target.checked;
-      draw();
+      redraw(root, draw);
     });
     root.querySelector('#compare-export').addEventListener('click', () => exportComparisonImage(chosen));
   }
@@ -316,7 +316,7 @@ function openFindDialog() {
           <div class="find-holders">
             ${holders.length
               ? `<span class="find-count">${holders.length} of ${roles.length}</span>` + holders.map(r =>
-                  `<button class="holder-chip" data-role="${escAttr(r.id)}" data-category="${escAttr(s.category)}" data-action="${escAttr(p.action)}" title="Open ${escAttr(r.name)} at this permission"><span class="role-icon ${hueClass(r.id)}">${escHtml(initials(r.name))}</span>${escHtml(r.name || 'Unnamed role')}</button>`).join('')
+                  `<button class="holder-chip" data-role="${escAttr(r.id)}" data-category="${escAttr(s.category)}" data-action="${escAttr(p.action)}" title="Open ${escAttr(r.name)} at this permission"><span class="role-icon ${hueClass(r.id)}" aria-hidden="true">${escHtml(initials(r.name))}</span><span class="chip-name">${escHtml(r.name || 'Unnamed role')}</span></button>`).join('')
               : '<span class="find-none">No role</span>'}
           </div>
         </div>`).join('')}`).join('');

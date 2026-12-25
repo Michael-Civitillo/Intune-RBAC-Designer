@@ -4,7 +4,7 @@
 //
 //   runChecks(role, allRoles) -> [{ id, level: 'warn' | 'info', title, detail, fix?, group? }]
 //   fix:   { label, add?: [permKey], remove?: [permKey], clearUnknown?, clearUnlisted? }
-//   group: key of an admin group to show in "What an admin group can do"
+//   group: key of an admin group to show in "Admin group access"
 
 const REPORT_ACTION = /^view reports$/i;
 const VIEW_ACTION   = /^(read|view)\b/i;

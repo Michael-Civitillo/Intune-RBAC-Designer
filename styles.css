@@ -32,6 +32,7 @@
 
   /* Status */
   --danger:      #d92d20;
+  --danger-text: #b42318;   /* on --danger-soft */
   --danger-soft: #fef3f2;
   --warn:        #b54708;
   --warn-fill:   #b54708;
@@ -84,13 +85,14 @@
   --accent-text:   #8fb8ff;
 
   --danger:      #f97066;
+  --danger-text: #fda29b;
   --danger-soft: rgba(249, 112, 102, 0.13);
   --warn:        #fdb022;
   --warn-fill:   #a8410a;
   --warn-soft:   rgba(253, 176, 34, 0.11);
   --warn-border: rgba(253, 176, 34, 0.32);
   --success:     #47cd89;
-  --mark:        rgba(250, 204, 21, 0.38);
+  --mark:        rgba(250, 204, 21, 0.3);
 
   --inverse-bg:   #2b3544;
   --inverse-text: #ffffff;
@@ -156,7 +158,7 @@ h2, h3, .empty-state p, .no-results p { text-wrap: balance; }
 
 mark {
   background: var(--mark);
-  color: inherit;
+  color: var(--text);   /* whatever it is in: grey text on yellow is hard to read */
   border-radius: 3px;
   padding: 0 1px;
 }
@@ -215,7 +217,7 @@ kbd {
   background: transparent;
   color: var(--danger);
 }
-.btn-danger:hover { background: var(--danger-soft); }
+.btn-danger:hover { background: var(--danger-soft); color: var(--danger-text); }
 
 .btn-warning {
   background: var(--warn-fill);
@@ -287,7 +289,9 @@ kbd {
   transition: background var(--transition);
 }
 .sidebar-resize-handle:hover,
+.sidebar-resize-handle:focus-visible,
 .sidebar-resize-handle.resizing { background: var(--accent-soft-2); }
+.sidebar-resize-handle:focus-visible { outline-offset: -2px; }
 
 .brand {
   display: flex;
@@ -326,7 +330,7 @@ kbd {
   padding: 4px 12px 14px 16px;
 }
 .sidebar-actions .btn { flex: 1; min-width: 0; }
-/* "New Role" and its menu arrow read as one control */
+/* "New role" and its menu arrow read as one control */
 .sidebar-actions #btn-new-role { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .sidebar-actions .btn-split {
   flex: 0 0 32px;
@@ -541,6 +545,7 @@ kbd {
 .group-block { margin-bottom: 2px; }
 
 .group-header {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -552,13 +557,32 @@ kbd {
   transition: background var(--transition);
 }
 .group-header:hover { background: var(--hover); }
-/* Rows in the list are outlined on the inside, where the scrolling list can't clip it */
-.group-header:focus-visible,
+.group-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+}
+/* Rows in the list are outlined on the inside, where the scrolling list can't clip it. A folder's
+   outline goes round the whole row, not just the button in it. */
 .role-item:focus-visible { outline-offset: -2px; }
+.group-toggle:focus-visible { outline: none; }
+.group-header:has(.group-toggle:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
 .group-header:hover .group-actions,
-.group-header:focus-within .group-actions { display: flex; }
+.group-header:has(:focus-visible) .group-actions { position: static; opacity: 1; pointer-events: auto; }
 .group-header:hover .group-count,
-.group-header:focus-within .group-count { display: none; }
+.group-header:has(:focus-visible) .group-count { display: none; }
+/* While a folder is being renamed, the box takes the place of its name and buttons */
+.group-header.renaming .group-toggle { flex: none; }
+.group-header.renaming .group-name,
+.group-header.renaming .group-actions,
+.group-header.renaming .group-count { display: none; }
 
 .group-chevron {
   color: var(--text-faint);
@@ -595,10 +619,16 @@ kbd {
   box-shadow: var(--ring);
 }
 
+/* Out of the way until they are pointed at or tabbed to. Not display: none: as Tab leaves the
+   folder's own button, nothing in the row has the keyboard for a moment, and they would be gone. */
 .group-actions {
-  display: none;
+  position: absolute;
+  right: 6px;
+  display: flex;
   gap: 1px;
   flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .group-add-btn,
@@ -689,6 +719,7 @@ kbd {
   gap: 10px;
   margin-top: 12px;
 }
+.empty-state .empty-import { font-size: 13.5px; }
 .empty-steps {
   list-style: none;
   display: flex;
@@ -794,9 +825,9 @@ kbd {
   margin: 0 0 2px -8px;
   padding: 3px 8px;
   min-height: 27px;
-  max-height: 120px;
+  max-height: calc(9em + 8px);   /* six whole lines; the rest scrolls */
   resize: none;
-  overflow: hidden;
+  overflow-y: auto;
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--text-2);
@@ -807,7 +838,7 @@ kbd {
   transition: background var(--transition), border-color var(--transition), box-shadow var(--transition);
 }
 .role-desc-input:hover { background: var(--hover); }
-.role-desc-input:focus { background: var(--surface); border-color: var(--accent); box-shadow: var(--ring); overflow: auto; }
+.role-desc-input:focus { background: var(--surface); border-color: var(--accent); box-shadow: var(--ring); }
 .role-desc-input::placeholder { color: var(--text-3); }
 
 .role-meta {
@@ -838,8 +869,10 @@ kbd {
 
 .role-group-select {
   max-width: 220px;
+  height: 26px;
   field-sizing: content;   /* as wide as the chosen folder's name, not the longest one */
-  padding: 2px 0;
+  padding: 0;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 500;
   color: inherit;
@@ -855,7 +888,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  height: 24px;
   padding: 0 9px 0 7px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
@@ -1003,8 +1036,8 @@ kbd {
 }
 .search-kbd { pointer-events: none; }
 .search-clear {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: 50%;
   display: none;
@@ -1078,7 +1111,7 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 .toolbar-spacer { flex: 1; }
-.toolbar-group { display: flex; align-items: center; gap: 2px; }
+.toolbar-group { display: flex; align-items: center; gap: 2px; margin-left: 4px; }
 
 /* Switch */
 .switch {
@@ -1087,8 +1120,9 @@ kbd {
   align-items: center;
   gap: 8px;
   height: 32px;
+  /* room to click in all round, without setting it apart from what it lines up with */
+  margin: 0 -8px;
   padding: 0 8px;
-  border-radius: var(--radius);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-2);
@@ -1183,7 +1217,27 @@ kbd {
 }
 .category-block:not(.collapsed) .category-header { border-bottom: 1px solid var(--border); }
 .category-header:hover { background: var(--hover); }
-.category-header:focus-visible { outline-offset: -2px; border-radius: calc(var(--radius-lg) - 1px); }
+.category-heading { flex: 1; min-width: 0; display: flex; }
+.category-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: inherit;
+}
+/* As with folders, the outline goes round the whole header */
+.category-toggle:focus-visible { outline: none; }
+.category-header:has(.category-toggle:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: calc(var(--radius-lg) - 1px);
+}
 
 .category-chevron {
   color: var(--text-faint);
@@ -1198,6 +1252,7 @@ kbd {
   font-size: 14px;
   font-weight: 600;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .category-badge {
@@ -1469,10 +1524,11 @@ kbd {
   z-index: 9999;
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--transition);
+  visibility: hidden;
+  transition: opacity var(--transition), visibility 0s linear 140ms;
   box-shadow: var(--shadow-md);
 }
-.tooltip.visible { opacity: 1; }
+.tooltip.visible { opacity: 1; visibility: visible; transition: opacity var(--transition); }
 
 /* ── Modals ────────────────────────────────────────────────────────────────── */
 .modal-overlay {
@@ -1541,9 +1597,12 @@ kbd {
 
 .modal-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 4px 24px 20px;
 }
+/* The body has the keyboard when a dialog opens, so that it can be scrolled. It isn't a control. */
+.modal-body:focus { outline: none; }
 
 .modal-footer {
   display: flex;
@@ -1734,6 +1793,9 @@ kbd {
   transition: transform 0.22s ease, opacity 0.22s ease, visibility 0s linear 0.22s;
 }
 .toast.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; visibility: visible; transition: transform 0.22s ease, opacity 0.22s ease; }
+/* In the footer of an open dialog; see placeToast() */
+.toast.in-dialog { transform: translateY(24px); }
+.toast.in-dialog.show { transform: none; }
 .toast.success::before,
 .toast.error::before {
   content: '';
@@ -1861,6 +1923,17 @@ kbd {
   .toolbar-group .btn-label { display: none; }
   .toolbar-group .btn { width: 32px; padding: 0; }
 }
+/* Narrower still, and the search box gets a line of its own, so that what wraps isn't just the
+   last two buttons. That happens sooner when there is a third filter, for new permissions. */
+@container main-panel (max-width: 740px) {
+  .perm-toolbar:has([data-filter="new"]:not([hidden])) .search-wrap { flex-basis: 100%; max-width: none; }
+}
+@container main-panel (max-width: 660px) {
+  .search-wrap { flex-basis: 100%; max-width: none; }
+}
+@container main-panel (max-width: 530px) {
+  .toolbar-group { display: none; }
+}
 
 @media (max-width: 820px) {
   .mobile-bar {
@@ -1898,7 +1971,7 @@ kbd {
 
   .drag-handle { display: none; }
   .role-item { padding-left: 8px; }
-  .group-actions { display: flex; }
+  .group-actions { position: static; opacity: 1; pointer-events: auto; }
   .group-header .group-count { display: none; }
 
   .role-editor-header, .perm-toolbar { padding-left: 16px; padding-right: 16px; }
@@ -1920,8 +1993,10 @@ kbd {
   .empty-steps { display: none; }
 }
 
+/* No transitions at all, rather than very short ones: those would apply to every property of every
+   element, and a dialog that is still becoming visible can't be given the keyboard. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  *, *::before, *::after { transition: none !important; animation-duration: 0.01ms !important; }
 }
 
 /* ── Popover menu ──────────────────────────────────────────────────────────── */
@@ -1953,6 +2028,7 @@ kbd {
 .menu-item svg { flex-shrink: 0; margin-top: 2px; color: var(--text-3); }
 .menu-item:hover,
 .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-heading { padding: 7px 10px 8px; font-size: 12.5px; line-height: 1.45; color: var(--text-3); text-wrap: pretty; }
 .menu-text { display: flex; flex-direction: column; gap: 1px; }
 .menu-label { font-size: 13.5px; font-weight: 550; }
 .menu-hint { font-size: 12.5px; color: var(--text-3); }
@@ -1983,7 +2059,9 @@ kbd {
   overflow-wrap: anywhere;
   user-select: text;
 }
-.code-tall { max-height: 46vh; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.code-tall { overflow: auto; white-space: pre; overflow-wrap: normal; }
+.code-tall:focus-visible,
+.compare-table-wrap:focus-visible { outline-offset: -2px; }
 code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace; font-size: 0.92em; }
 
 /* Checks */
@@ -2060,8 +2138,9 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 /* Compare roles */
 #compare-root { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .compare-controls { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; }
-/* The padding is room for the focus outline, which the scrolling box would otherwise cut off */
-.compare-pick { display: flex; flex-wrap: wrap; gap: 6px; max-height: 102px; margin: -3px; padding: 3px; overflow-y: auto; }
+/* The padding is room for the focus outline, which the scrolling box would otherwise cut off.
+   Where there are too many chips, half a row shows that there is more to scroll to. */
+.compare-pick { display: flex; flex-wrap: wrap; gap: 6px; max-height: 126px; margin: -3px; padding: 3px; overflow-y: auto; }
 .compare-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
 .compare-count { font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chip-toggle,
@@ -2079,17 +2158,16 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition);
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
 }
+.chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chip-toggle em { flex-shrink: 0; }
 .chip-toggle .role-icon,
 .holder-chip .role-icon { width: 22px; height: 22px; border-radius: 50%; font-size: 9.5px; }
 /* A role left out of the comparison is quieter, but still easy to read */
 .chip-toggle:not(.on) { border-style: dashed; color: var(--text-3); }
-.chip-toggle:not(.on) .role-icon { opacity: 0.55; }
+.chip-toggle:not(.on):not(:hover) .role-icon { background: var(--hover); color: var(--text-3); }
 .chip-toggle:hover { background: var(--hover); color: var(--text); }
-.chip-toggle:hover .role-icon { opacity: 1; }
 .chip-toggle.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 600; }
 .holder-chip { height: 28px; }
 .holder-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
@@ -2142,7 +2220,15 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
   vertical-align: bottom;
 }
 .compare-role-head { width: 128px; min-width: 110px; text-align: center !important; }
-.compare-role-head span { display: block; overflow-wrap: anywhere; line-height: 1.3; }
+.compare-role-head span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;   /* the tooltip has the whole name */
+  line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
 .compare-role-head em { display: block; margin-top: 2px; font-style: normal; font-weight: 500; font-size: 11.5px; color: var(--text-3); }
 .compare-perm-head,
 .compare-perm,
@@ -2161,17 +2247,18 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .compare-perm { z-index: 1; background: var(--surface); font-weight: 500; color: var(--text); }
 .compare-perm .perm-flag { margin-left: 8px; }
 .compare-cell { text-align: center !important; color: var(--text-faint); }
+.compare-cell svg { display: block; margin: 0 auto; }
 .compare-cell.yes { color: var(--accent-text); background: var(--accent-soft); }
-.compare-table tbody tr:last-child td { border-bottom: none; }
+.compare-table tbody tr:last-child > * { border-bottom: none; }
 /* Follow a permission across to its ticks */
-.compare-table tbody tr:not(.compare-cat):hover > td { background: var(--hover); }
+.compare-table tbody tr:not(.compare-cat):hover > * { background: var(--hover); }
 .compare-table tbody tr:not(.compare-cat):hover > .compare-cell.yes { background: var(--accent-soft-2); }
 
 /* What an admin group can do */
 .chip-group { padding-left: 9px; }
 .chip-group svg { flex-shrink: 0; color: var(--text-3); }
 .chip-group .chip-warn { color: var(--warn); }
-#access-root .compare-pick { max-height: 180px; }
+#access-root .compare-pick { max-height: 198px; }
 .access-hint { margin: 8px 0 0; }
 .access-section { margin-top: 20px; }
 .access-section h3 { font-size: 14px; font-weight: 650; color: var(--text); }
@@ -2196,6 +2283,11 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .access-broader ul { margin: 8px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
 .access-broader strong { font-weight: 650; color: var(--text); }
 .access-section .compare-table-wrap { max-height: 46vh; }
+/* A table that fits scrolls with the rest of the dialog, its header staying in view. (One that is
+   too wide has to scroll sideways, which takes a box of its own.) Rounded with clip-path because
+   overflow would stop the header from sticking. */
+.access-section .compare-table-wrap.fits { max-height: none; overflow: visible; clip-path: inset(0 round var(--radius-lg)); }
+.access-section .compare-table-wrap.fits thead th { top: -4px; }   /* the dialog body's own padding */
 .compare-cell.merged { background: var(--warn-soft); }
 .compare-cell.merged span { font-size: 11.5px; font-weight: 600; color: var(--warn); }
 .compare-table tbody tr:not(.compare-cat):hover > .compare-cell.merged { background: var(--warn-soft); }
@@ -2327,22 +2419,24 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   max-width: 100%;
-  height: 26px;
-  padding: 0 4px 0 10px;
-  border-radius: 999px;
+  min-height: 26px;
+  padding: 3px 3px 3px 10px;
+  border-radius: 13px;   /* a long name takes more than one line */
   background: var(--accent-soft-2);
   font-size: 13px;
   font-weight: 550;
+  line-height: 1.4;
   color: var(--accent-text);
   overflow-wrap: anywhere;
 }
 .chip-remove {
+  flex-shrink: 0;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border: none;
   border-radius: 50%;
   background: none;
@@ -2401,6 +2495,7 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .data-status { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.5; color: var(--text-2); }
 .data-status svg { flex-shrink: 0; margin-top: 3px; color: var(--text-3); }
 .data-status.ok svg { color: var(--success); }
+#data-result { scroll-margin: 16px; }
 .data-message {
   margin-top: 12px;
   padding: 11px 13px;
@@ -2428,7 +2523,13 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
 .import-meta { font-size: 12.5px; line-height: 1.45; color: var(--text-3); }
 
 /* Create or update in Intune */
-.intune-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 4px; }
+/* The script takes whatever height the rest leaves, so what to do with it is always in view */
+.modal-script .modal-body,
+#intune-root { display: flex; flex-direction: column; }
+#intune-root { flex: 0 1 auto; min-height: 0; }
+#intune-root > * { flex-shrink: 0; }
+#intune-root > .code-tall { flex: 0 1 auto; min-height: 168px; margin-bottom: 0; }
+.intune-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 4px; }
 .intune-actions { display: flex; gap: 8px; margin-left: auto; }
 .live-panel {
   margin-bottom: 14px;
@@ -2465,7 +2566,61 @@ code { font-family: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, m
   .compare-role-head { width: 96px; min-width: 84px; }
   .compare-table th,
   .compare-table td { padding-left: 10px; padding-right: 10px; }
-  .check { flex-wrap: wrap; }
-  .check-fix { margin-left: 28px; }
   .assign-label span { display: block; margin-left: 0; }
+}
+@media (max-width: 560px) {
+  /* The button goes under the text rather than squeezing it */
+  .check { flex-wrap: wrap; }
+  .check-text { flex-basis: calc(100% - 28px); }
+  .check-fix { margin-left: 28px; }
+  .compare-perm .perm-flag { display: flex; width: fit-content; margin: 3px 0 0; }
+  .modal-overlay { padding: 12px; }
+  .modal-header { padding: 16px 14px 12px 18px; }
+  .modal-body { padding-left: 18px; padding-right: 18px; }
+  .modal-footer { padding: 12px 18px; }
+}
+
+/* ── Windows contrast themes ───────────────────────────────────────────────── */
+/* The system replaces every background colour with its own, so whatever the app says with a
+   background alone has to be said some other way: what is on, what is selected, what needs a look. */
+@media (forced-colors: active) {
+  .perm-row input[type="checkbox"],
+  .modal-checkbox input[type="checkbox"] { -webkit-appearance: auto; appearance: auto; }
+
+  .switch-track,
+  .segmented button.active,
+  .role-item.active,
+  .chip-toggle.on,
+  .role-flag,
+  .toast.success::before,
+  .toast.error::before,
+  .category-block.has-selected::before { forced-color-adjust: none; }
+
+  .switch-track { background: Canvas; border: 1px solid CanvasText; }
+  .switch-track::after { top: 1px; left: 1px; background: CanvasText; box-shadow: none; }
+  .switch input:checked + .switch-track { background: Highlight; border-color: Highlight; }
+  .switch input:checked + .switch-track::after { background: HighlightText; }
+
+  [data-theme] .segmented button.active,
+  .role-item.active,
+  .chip-toggle.on { background: Highlight; color: HighlightText; border-color: Highlight; }
+  .segmented button.active .seg-count,
+  .role-item.active :is(.role-name, .role-icon, .role-count, .service-tag),
+  .chip-toggle.on :is(.role-icon, svg, em) { background: transparent; color: HighlightText; border-color: HighlightText; }
+
+  [data-theme] .role-flag,
+  .toast.success::before,
+  .toast.error::before { background: CanvasText; }
+  [data-theme] .role-item.active .role-flag { background: HighlightText; }
+  .category-block.has-selected::before { background: Highlight; }
+
+  .tab { forced-color-adjust: none; color: CanvasText; }
+  .tab.active { border-bottom-color: Highlight; }
+  .tab .tab-count { background: transparent; color: CanvasText; }
+  .menu-item:hover,
+  .menu-item:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .btn-primary,
+  .btn-warning { border-color: Highlight; }
+  .sidebar-resize-handle:hover,
+  .sidebar-resize-handle.resizing { background: Highlight; forced-color-adjust: none; }
 }

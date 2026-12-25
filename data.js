@@ -87,6 +87,7 @@ function restoreBackup(backup, mode) {
   searchQuery = ''; filterMode = 'all';
   saveState();
   render();
+  revealActiveRole();
   showToast(mode === 'replace'
     ? `Restored ${plural(backup.roles.length, 'role', 'roles')} from the backup.`
     : `Added ${plural(backup.roles.length, 'role', 'roles')} from the backup.`, 'success', { label: 'Undo', onClick: undo });
@@ -99,6 +100,7 @@ function openDataDialog() {
     eyebrow: 'Your data',
     title: 'Backup and import',
     size: 'lg',
+    footer: '<button class="btn btn-secondary" data-close>Close</button>',
     onClose: () => {
       open = false;
       // The dialog element is shared, so its drop handlers must not outlive this dialog
@@ -128,7 +130,7 @@ function openDataDialog() {
         <p>A backup from this app, roles exported from Intune, or Intune's permission IDs. The app works out which it is. You can also drop a file anywhere on this window.</p>
         <div class="data-actions">
           <button class="btn btn-secondary" id="data-choose">${icon(ICON.upload, 15)} Choose a file</button>
-          <button class="btn btn-ghost" id="data-paste-toggle">Paste text instead</button>
+          <button class="btn btn-ghost" id="data-paste-toggle" aria-expanded="false" aria-controls="data-paste">Paste text instead</button>
         </div>
         <div class="data-paste" id="data-paste" hidden>
           <textarea id="data-paste-text" rows="5" placeholder="Paste the JSON here" aria-label="JSON to import" spellcheck="false"></textarea>
@@ -226,21 +228,37 @@ function openDataDialog() {
           </span>
         </label></li>`).join('')}
       </ul>
-      <div class="data-actions"><button class="btn btn-primary btn-sm" id="data-import-roles">Import selected</button></div>`);
-    result.querySelector('#data-import-roles').addEventListener('click', () => {
-      const chosen = [...result.querySelectorAll('.import-list input:checked')].map(cb => defs[Number(cb.dataset.index)]);
-      if (!chosen.length) { showToast('Tick at least one role to import.', 'error'); return; }
+      <div class="data-actions"><button class="btn btn-primary btn-sm" id="data-import-roles"></button></div>`);
+
+    const go     = result.querySelector('#data-import-roles');
+    const ticked = () => [...result.querySelectorAll('.import-list input:checked')].map(cb => defs[Number(cb.dataset.index)]);
+    const count  = () => {
+      const n = ticked().length;
+      go.textContent = n ? `Import ${plural(n, 'role', 'roles')}` : 'Import';
+      go.disabled = !n;
+    };
+    result.querySelector('.import-list').addEventListener('change', count);
+    count();
+    go.addEventListener('click', () => {
+      const chosen = ticked();
       closeDialog();
       importRoleDefinitions(chosen);
     });
   }
 
+  function showPaste(show) {
+    dialog.body.querySelector('#data-paste').hidden = !show;
+    dialog.body.querySelector('#data-paste-toggle').setAttribute('aria-expanded', String(show));
+  }
+
+  // Reads what was chosen, dropped or pasted, and offers what can be done with it
   function take(text, source) {
     let data;
     try { data = parseJson(text); }
     catch { say("That isn't valid JSON, so it can't be read. If you copied it, make sure you copied all of it.", 'error'); return; }
     try {
       const kind = detectImport(data);
+      if (kind !== 'unknown') showPaste(false);   // it has served its purpose, and the answer goes below it
       if (kind === 'backup') offerBackup(readBackup(data));
       else if (kind === 'resourceOperations') takeIds(data, source);
       else if (kind === 'roleDefinitions') offerRoleDefinitions(data);
@@ -258,9 +276,8 @@ function openDataDialog() {
     if (file && open) take(file.text, file.name);
   });
   dialog.body.querySelector('#data-paste-toggle').addEventListener('click', () => {
-    const box = dialog.body.querySelector('#data-paste');
-    box.hidden = !box.hidden;
-    if (!box.hidden) dialog.body.querySelector('#data-paste-text').focus();
+    showPaste(dialog.body.querySelector('#data-paste').hidden);
+    dialog.body.querySelector('#data-paste-text').focus();   // does nothing while it is hidden
   });
   dialog.body.querySelector('#data-paste-go').addEventListener('click', () => {
     const text = dialog.body.querySelector('#data-paste-text').value;

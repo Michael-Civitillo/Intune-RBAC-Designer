@@ -352,6 +352,7 @@ function importRoleDefinitions(defs) {
   searchQuery = ''; filterMode = 'all';
   saveState();
   render();
+  revealActiveRole();
   const done = [
     [count.add,     'imported'],
     [count.refresh, 'brought up to date'],
@@ -647,7 +648,7 @@ if ($session.Saved -and (Confirm-Step 'Save your roles to a file, to bring the a
         "[$($pages -join ',')]" | Set-Content -Path $file -Encoding UTF8
         Write-Host "  $file"
     }
-    Write-Host '  In the app, open Backup and Import and choose it there.'
+    Write-Host '  In the app, open Backup and import and choose it there.'
 }
 `;
 
@@ -706,8 +707,9 @@ function openIntuneExportDialog(role) {
   const dialog = openDialog({
     eyebrow: role.live ? 'Update in Intune' : 'Create in Intune',
     title: role.name || 'Unnamed role',
-    size: 'lg',
+    size: 'lg modal-script',
     body: '<div id="intune-root"></div>',
+    footer: '<button class="btn btn-secondary" data-close>Close</button>',
   });
   const root = dialog.body.querySelector('#intune-root');
   // Without IDs an Intune role would be created empty, so those can't take part yet
@@ -756,7 +758,7 @@ function openIntuneExportDialog(role) {
       ${missing.length ? `<div class="data-message warn"><strong>${plural(missing.length, 'permission is', 'permissions are')} left out</strong> because the app doesn't know ${missing.length === 1 ? 'its ID' : 'their IDs'}: ${some(missing, permName)}.</div>` : ''}
       ${unknown ? `<div class="data-message warn"><strong>${plural(unknown, 'permission is', 'permissions are')} left out</strong> because this version of the app doesn't recognise ${unknown === 1 ? 'it' : 'them'}. Open the role's checks for the details.</div>` : ''}
       ${empty ? `<div class="data-message warn">${everyRole ? `${plural(empty, 'role has', 'roles have')} no permissions selected.` : 'This role has no permissions selected.'}</div>` : ''}
-      ${text ? `<pre class="code code-tall" id="intune-code"><code>${escHtml(text)}</code></pre>` : ''}
+      ${text ? `<pre class="code code-tall" id="intune-code" tabindex="0" role="region" aria-label="${format === 'powershell' ? 'PowerShell script' : 'Graph JSON'}"><code>${escHtml(text)}</code></pre>` : ''}
       ${text ? `<p class="dialog-note">${format === 'json'
         ? (todo.length === 1
           ? `Send it as the body of a ${graphRequest(todo[0]).method} request to ${graphRequest(todo[0]).url}.`
@@ -768,9 +770,9 @@ function openIntuneExportDialog(role) {
         format === 'powershell' ? ' If role changes need approval in your tenant, it asks for a reason and waits for the approval.' : ''}</p>` : ''}
       ${guessed ? `<p class="dialog-note">Some of these Windows 365 permission IDs follow Microsoft's naming pattern but haven't been confirmed against a tenant. If Intune rejects one, import your tenant's Windows 365 roles: the app then uses the exact IDs.</p>` : ''}`;
 
-    root.querySelectorAll('[data-format]').forEach(btn => btn.addEventListener('click', () => { format = btn.dataset.format; draw(); }));
-    root.querySelector('#intune-all')?.addEventListener('change', e => { everyRole = e.target.checked; draw(); });
-    root.querySelector('#intune-as-new')?.addEventListener('change', e => { asNew = e.target.checked; draw(); });
+    root.querySelectorAll('[data-format]').forEach(btn => btn.addEventListener('click', () => { format = btn.dataset.format; redraw(root, draw); }));
+    root.querySelector('#intune-all')?.addEventListener('change', e => { everyRole = e.target.checked; redraw(root, draw); });
+    root.querySelector('#intune-as-new')?.addEventListener('change', e => { asNew = e.target.checked; redraw(root, draw); });
     root.querySelector('#intune-copy').addEventListener('click', async () => {
       const ok = await copyText(text);
       showToast(ok ? 'Copied.' : "Couldn't copy. Select the text and copy it yourself.", ok ? 'success' : 'error');

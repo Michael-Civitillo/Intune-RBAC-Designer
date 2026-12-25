@@ -29,7 +29,7 @@ function adminGroups(allRoles) {
       found.get(key).grants.push({ role, assignment });
     });
   }));
-  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 // Adds up a list of grants. Returns:
@@ -117,9 +117,10 @@ let accessExtrasOnly = false;
 function openAccessDialog(groupKey = null) {
   const dialog = openDialog({
     eyebrow: 'Review',
-    title: 'What an admin group can do',
+    title: 'Admin group access',
     size: 'lg',
     body: '<div id="access-root"></div>',
+    onClose: () => fitWatcher.disconnect(),
   });
   const root = dialog.body.querySelector('#access-root');
   const all  = analyseGroups(roles).map(r => r.group);
@@ -163,7 +164,7 @@ function openAccessDialog(groupKey = null) {
 
     root.innerHTML = `
       <div class="compare-pick" role="group" aria-label="Admin groups">
-        ${all.map(g => `<button class="chip-toggle chip-group${accessGroups.has(g.key) ? ' on' : ''}" data-group="${escAttr(g.key)}" aria-pressed="${accessGroups.has(g.key)}">${icon(broader.get(g.key) ? ICON.alert : ICON.users, 13, `class="${broader.get(g.key) ? 'chip-warn' : ''}" stroke-width="2.2"`)}${escHtml(g.name)}${broader.get(g.key) ? '<span class="visually-hidden"> (gets more than planned)</span>' : ''}</button>`).join('')}
+        ${all.map(g => `<button class="chip-toggle chip-group${accessGroups.has(g.key) ? ' on' : ''}" data-group="${escAttr(g.key)}" aria-pressed="${accessGroups.has(g.key)}">${icon(broader.get(g.key) ? ICON.alert : ICON.users, 13, `class="${broader.get(g.key) ? 'chip-warn' : ''}" stroke-width="2.2"`)}<span class="chip-name">${escHtml(g.name)}</span>${broader.get(g.key) ? '<span class="visually-hidden"> (gets more than planned)</span>' : ''}</button>`).join('')}
       </div>
       <p class="dialog-note access-hint">${all.length > 1 ? 'Pick several groups to see what someone in all of them can do.' : 'Groups come from the Assignments tab of your roles.'}</p>
       ${!picked.length ? '<div class="compare-empty">Pick a group above.</div>' : `
@@ -172,7 +173,7 @@ function openAccessDialog(groupKey = null) {
         <h3>${picked.length === 1 ? `${escHtml(picked[0].name)} holds` : `Someone in ${escHtml(names(picked.map(g => g.name)))} holds`} ${plural(heldRoles, 'role', 'roles')}</h3>
         <ul class="access-grants">
           ${grants.map(({ role, assignment: a }) => `<li>
-            <span class="role-icon ${hueClass(role.id)}">${escHtml(initials(role.name))}</span>
+            <span class="role-icon ${hueClass(role.id)}" aria-hidden="true">${escHtml(initials(role.name))}</span>
             <div>
               ${roleLink(role)}${role.service === 'windows365' ? '<em class="service-tag">Windows 365</em>' : ''}
               <span>${escHtml(a.name || 'Unnamed assignment')} · over ${escHtml(a.scopeGroups.length ? names(a.scopeGroups) : 'no groups yet')} · ${a.scopeTags.length ? `${a.scopeTags.length === 1 ? 'tag' : 'tags'} ${escHtml(names(a.scopeTags))}` : 'no scope tags, so everything'}</span>
@@ -205,16 +206,16 @@ function openAccessDialog(groupKey = null) {
           ${merged ? `<label class="switch"><input type="checkbox" id="access-extras" ${accessExtrasOnly ? 'checked' : ''}/><span class="switch-track"></span><span>Only what merging adds</span></label>` : ''}
         </div>
         ${!sections.length ? '<div class="compare-empty">None of these roles has any permissions yet.</div>' : `
-        <div class="compare-table-wrap"><table class="compare-table access-table">
+        <div class="compare-table-wrap" tabindex="0" role="region" aria-label="Permissions by scope tag"><table class="compare-table access-table">
           <thead><tr>
-            <th class="compare-perm-head">Permission</th>
-            ${tags.map(t => `<th class="compare-role-head" title="${escAttr(t.key === EVERYWHERE ? 'From an assignment without scope tags' : `Objects with the scope tag ${t.name}`)}"><span>${escHtml(t.name)}</span><em>${t.key === EVERYWHERE ? 'no scope tag' : 'scope tag'}</em></th>`).join('')}
+            <th class="compare-perm-head" scope="col">Permission</th>
+            ${tags.map(t => `<th class="compare-role-head" scope="col" title="${escAttr(t.key === EVERYWHERE ? 'From an assignment without scope tags' : `Objects with the scope tag ${t.name}`)}"><span>${escHtml(t.name)}</span><em>${t.key === EVERYWHERE ? 'no scope tag' : 'scope tag'}</em></th>`).join('')}
           </tr></thead>
           <tbody>
             ${sections.map(s => `
-              <tr class="compare-cat"><th colspan="${tags.length + 1}">${escHtml(s.category)}</th></tr>
+              <tr class="compare-cat"><th scope="colgroup" colspan="${tags.length + 1}">${escHtml(s.category)}</th></tr>
               ${s.rows.map(r => `<tr>
-                <td class="compare-perm">${escHtml(r.action)}${isDestructive(s.category, r.action) ? `<span class="perm-flag">${icon(ICON.alert, 11, 'stroke-width="2.4"')}High impact</span>` : ''}</td>
+                <th scope="row" class="compare-perm">${escHtml(r.action)}${isDestructive(s.category, r.action) ? `<span class="perm-flag">${icon(ICON.alert, 11, 'stroke-width="2.4"')}High impact</span>` : ''}</th>
                 ${tags.map(t => {
                   const given = r.cell.get(t.key);
                   return given === undefined ? '<td class="compare-cell"></td>'
@@ -231,28 +232,37 @@ function openAccessDialog(groupKey = null) {
     root.querySelectorAll('[data-group]').forEach(btn => btn.addEventListener('click', () => {
       const key = btn.dataset.group;
       accessGroups.has(key) ? accessGroups.delete(key) : accessGroups.add(key);
-      draw();
-      root.querySelector(`[data-group="${CSS.escape(key)}"]`)?.focus();
+      redraw(root, draw);
     }));
     root.querySelector('#access-extras')?.addEventListener('change', e => {
       accessExtrasOnly = e.target.checked;
-      draw();
-      root.querySelector('#access-extras')?.focus();
+      redraw(root, draw);
     });
     root.querySelectorAll('[data-open-role]').forEach(btn => btn.addEventListener('click', () => {
       closeDialog();
       showRoleAssignments(btn.dataset.openRole);
     }));
+
+    fitWatcher.disconnect();
+    const table = root.querySelector('.compare-table-wrap');
+    if (table) fitWatcher.observe(table);
   }
 
   draw();
 }
+
+// Marks a table that is no wider than the dialog: it needs no scrolling box of its own
+const fitWatcher = new ResizeObserver(entries => entries.forEach(({ target }) => {
+  target.classList.remove('fits');
+  target.classList.toggle('fits', target.scrollWidth <= target.clientWidth);
+}));
 
 // Opens a role on its Assignments tab
 function showRoleAssignments(roleId) {
   activeRoleId = roleId;
   editorTab = 'assignments';
   render();
+  revealActiveRole();
   closeSidebar();
   document.getElementById('tab-assignments')?.focus();
 }

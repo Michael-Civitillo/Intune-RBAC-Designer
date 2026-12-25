@@ -98,6 +98,21 @@ async function nextExport(dir, pattern, trigger) {
   const stats = (await page.textContent('#perm-stats')).replace(/\s+/g, ' ').trim();
   check('create a role and tick a permission', stats.startsWith('1 of 255 permissions selected'), stats);
 
+  // A dialog that opens without taking the keyboard leaves it stranded on the page behind. Windows'
+  // setting to turn animations off has broken this before.
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    // From fully closed: one that is still fading out can take the keyboard either way
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('dialog-body')).visibility === 'hidden');
+    await page.click('#btn-summary');
+    check(`a dialog takes the keyboard (motion: ${reducedMotion})`,
+      await page.evaluate(() => document.getElementById('dialog-box').contains(document.activeElement)));
+    await page.keyboard.press('Escape');
+    check(`and gives it back (motion: ${reducedMotion})`,
+      await page.evaluate(() => document.activeElement.id === 'btn-summary'));
+  }
+  await page.emulateMedia({ reducedMotion: null });
+
   check('served from its own origin', (await page.evaluate(() => location.origin)) === 'app://designer',
     await page.evaluate(() => location.href));
 

@@ -27,13 +27,13 @@ Good to know:
 ## Getting started
 
 1. **Start the app.** Run the [Windows exe](#download-for-windows), or download this repo and open `index.html` in Chrome, Edge or Safari. There is no `npm install`, no config and no account.
-2. **Create a role.** Click **New Role** for a blank one. The arrow next to it has more: **From a built-in role** copies one of Microsoft's roles for you to trim down, **Windows 365 role** starts one for managing Cloud PCs, and **Import from a file** brings in a backup or roles exported from Intune.
-3. **Name it and say what it's for.** The name and a short description go at the top of the role. To group roles, make folders such as *Service desk* or *Windows* with the folder button next to **New Role**, then drag roles into them.
+2. **Create a role.** Click **New role** for a blank one. The arrow next to it has more: **From a built-in role** copies one of Microsoft's roles for you to trim down, **Windows 365 role** starts one for managing Cloud PCs, and **Import from a file** brings in a backup or roles exported from Intune.
+3. **Name it and say what it's for.** The name and a short description go at the top of the role. To group roles, make folders such as *Service desk* or *Windows* with the folder button next to **New role**, then drag roles into them.
 4. **Tick the permissions it needs.** Click anywhere on a permission to tick it. Press `/` to search, and switch **All** to **Selected** to see only what the role grants.
 5. **Read the markers under the role's name.** **to check** lists likely mistakes, most with a one-click fix. **new** lists permissions Microsoft has added since you last reviewed the role. **changes** lists what differs from the live role, if it came from Intune.
-6. **Plan who gets it.** On the **Assignments** tab, record the admin groups, scope groups and scope tags. **Admin Group Access** then shows what each group ends up with.
-7. **Share it.** **Export Excel** makes a workbook, **Export Image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant, or updates it if it is already there.
-8. **Keep a copy.** **Backup and Import** saves everything to one file, and reads it back in on any PC.
+6. **Plan who gets it.** On the **Assignments** tab, record the admin groups, scope groups and scope tags. **Admin group access** then shows what each group ends up with.
+7. **Share it.** **Export Excel** makes a workbook, **Export image** makes a picture of every role side by side, and **Create in Intune** writes a script that builds the role in your tenant, or updates it if it is already there.
+8. **Keep a copy.** **Backup and import** saves everything to one file, and reads it back in on any PC.
 
 Everything is saved automatically as you go.
 
@@ -45,11 +45,11 @@ Everything is saved automatically as you go.
 
 **Design roles visually** — Browse all 53 Intune permission categories (pulled from Microsoft Learn), check off the exact permissions each role needs, and see a live count as you go.
 
-**Start from a built-in role** — Open the arrow next to **New Role** and pick one of Microsoft's nine built-in roles (Help Desk Operator, Read Only Operator, and so on). You get an editable copy with the same permissions, ready to trim down.
+**Start from a built-in role** — Open the arrow next to **New role** and pick one of Microsoft's nine built-in roles (Help Desk Operator, Read Only Operator, and so on). You get an editable copy with the same permissions, ready to trim down.
 
 <p align="center"><img src="docs/screenshots/built-in-roles.png" width="720" alt="Picking one of Microsoft's nine built-in roles as a starting point"></p>
 
-**Windows 365 roles** — Custom roles for Cloud PCs are a separate kind of role in Intune, with permissions of their own. Choose **Windows 365 role** in the menu next to **New Role** to get Microsoft's list of 107. Everything else works the same way: checks, comparing, exports and creating the role in your tenant.
+**Windows 365 roles** — Custom roles for Cloud PCs are a separate kind of role in Intune, with permissions of their own. Choose **Windows 365 role** in the menu next to **New role** to get Microsoft's list of 107. Everything else works the same way: checks, comparing, exports and creating the role in your tenant.
 
 **Describe and justify it** — Give each role a description, and add a note to any granted permission saying why the role needs it. Both travel with the summary and the Excel export, which makes change requests easier.
 
@@ -57,7 +57,7 @@ Everything is saved automatically as you go.
 
 ![The Assignments tab, with admin groups, scope groups and scope tags for each planned assignment](docs/screenshots/assignments.png)
 
-**Organize with folders** — Group roles by team (Windows, macOS, Mobile, Security, etc.). Drag roles between folders or drop them into "No Folder" to reorganize on the fly. Hover a folder to add a role to it, rename it, or delete it.
+**Organize with folders** — Group roles by team (Windows, macOS, Mobile, Security, etc.). Drag roles between folders or drop them into "No folder" to reorganize on the fly. Hover a folder to add a role to it, rename it, or delete it.
 
 **Descriptions right in the list** — Every permission shows Microsoft's description under its name, and clicking anywhere on a row ticks it. Long descriptions fold to three lines with a **Show more**. Prefer a denser list? Switch **Descriptions** off and hover a permission to read its description in a tooltip instead.
 
@@ -77,9 +77,9 @@ Everything is saved automatically as you go.
 
 ![The New filter, showing the two permissions Microsoft added since the role was last reviewed](docs/screenshots/whats-new.png)
 
-**What an admin group can really do** — Roles are designed one at a time, but Intune adds up every role an admin holds. By default it also [merges permissions in the same category](https://learn.microsoft.com/intune/fundamentals/role-based-access-control/scope-tags#permission-behavior-across-role-assignments) and applies them under every scope tag involved, so a group that may only read apps at one site and manage them at another can manage them at both. **Admin Group Access** works this out from your planned assignments: what each group gets, where that is more than you planned, and which role it comes from. Pick several groups to see what someone in all of them can do. Intune's own report on this only covers roles that are already live.
+**What an admin group can really do** — Roles are designed one at a time, but Intune adds up every role an admin holds. By default it also [merges permissions in the same category](https://learn.microsoft.com/intune/fundamentals/role-based-access-control/scope-tags#permission-behavior-across-role-assignments) and applies them under every scope tag involved, so a group that may only read apps at one site and manage them at another can manage them at both. **Admin group access** works this out from your planned assignments: what each group gets, where that is more than you planned, and which role it comes from. Pick several groups to see what someone in all of them can do. Intune's own report on this only covers roles that are already live.
 
-<p align="center"><img src="docs/screenshots/admin-group-access.png" width="720" alt="Admin Group Access: a group holding two roles gets to create, delete and update apps under a scope tag where it was planned to only read them"></p>
+<p align="center"><img src="docs/screenshots/admin-group-access.png" width="720" alt="Admin group access: a group holding two roles gets to create, delete and update apps under a scope tag where it was planned to only read them"></p>
 
 **Compare roles** — Pick two or more roles and see them side by side, with a switch to show only where they differ. **Built-in role** adds one of Microsoft's, the closest match first, which is a quick way to find out whether you need a custom role at all. The comparison can be saved as an image.
 
@@ -101,9 +101,9 @@ Everything is saved automatically as you go.
 
 **Export comparison image** — Generate a side-by-side PNG of all roles showing which permissions each one has selected. Useful for reviews and documentation.
 
-**Backup and restore** — **Backup and Import** saves everything to one file, and brings a file back in either alongside your current roles or in place of them. Use it to move between PCs or hand a design to a colleague. Choose the file, or drop it onto the open dialog. A file is checked as it is read: anything in it the app can't understand is skipped and reported, never quietly dropped.
+**Backup and restore** — **Backup and import** saves everything to one file, and brings a file back in either alongside your current roles or in place of them. Use it to move between PCs or hand a design to a colleague. Choose the file, or drop it onto the open dialog. A file is checked as it is read: anything in it the app can't understand is skipped and reported, never quietly dropped.
 
-<p align="center"><img src="docs/screenshots/backup-import.png" width="720" alt="Backup and Import, after choosing a backup file: the app says what is in it and offers to add or replace"></p>
+<p align="center"><img src="docs/screenshots/backup-import.png" width="720" alt="Backup and import, after choosing a backup file: the app says what is in it and offers to add or replace"></p>
 
 **Create the role in Intune** — **Create in Intune** writes a PowerShell script, or the JSON for Microsoft Graph, that creates the role for you. It can also bring in the roles that already exist in your tenant. Both need Intune's internal permission IDs, which the app learns once from your tenant; see [Working with your Intune tenant](#working-with-your-intune-tenant).
 
@@ -115,7 +115,7 @@ Everything is saved automatically as you go.
 
 ### Everyday comforts
 
-**Resizable sidebar** — Drag the right edge of the sidebar to make the role column wider or narrower. Long role names and folder names display in full at whatever width you choose. The width is remembered between sessions; double-click the edge to reset it.
+**Resizable sidebar** — Drag the right edge of the sidebar to make the role column wider or narrower. From the keyboard, tab to the edge and use the arrow keys. A name that is still too long shows in full when you point at it. The width is remembered between sessions; double-click the edge, or press Enter on it, to reset it.
 
 **High-impact permission guardrail** — Permissions like *Wipe*, *Retire*, *Reset passcode*, *Delete* on managed devices, both Remote Help *unattended control* permissions, and those that delete or roll back a Cloud PC carry a **High impact** badge. When you grant one, the app asks you to confirm before it's added. If you're sure you want to keep moving fast, tick "Don't show this warning again in this window" and the prompt is suppressed for the rest of the session.
 
@@ -125,7 +125,9 @@ Everything is saved automatically as you go.
 
 ![The same editor in dark mode](docs/screenshots/dark-mode.png)
 
-**Keyboard and small screens** — Roles, folders, categories and checkboxes are all reachable from the keyboard, with a clear outline on whatever has focus. Closing a dialog or menu puts you back on the button that opened it. On a narrow window the role list tucks into a slide-out panel and the role's header and toolbar rearrange to fit, down to phone width.
+**Keyboard, screen readers and contrast themes** — Everything can be reached and used from the keyboard, with a clear outline on whatever has focus. Closing a dialog or menu puts you back on the button that opened it. Categories are headings a screen reader can jump between, and each checkbox is announced by its name, with the description after it. Windows contrast themes and the setting that turns animations off are both respected.
+
+**Small screens** — On a narrow window the role list tucks into a slide-out panel and the role's header and toolbar rearrange to fit, down to phone width.
 
 **Persists locally** — Everything saves automatically on your own machine. Your roles are there next time you open the app.
 
@@ -231,7 +233,7 @@ Intune identifies every permission by an internal ID, and Microsoft doesn't publ
    Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/beta/deviceManagement/resourceOperations" -OutputType Json | Set-Content resourceOperations.json
    ```
 
-2. In the app, open **Backup and Import** and choose the file, or paste the text. The app matches each entry to its permission by name and tells you how many it matched.
+2. In the app, open **Backup and import** and choose the file, or paste the text. The app matches each entry to its permission by name and tells you how many it matched.
 
 From then on, **Create in Intune** on any role gives you a PowerShell script or Graph JSON. The script creates the role definition, unless a role of that name already exists. Assignments are still made in the admin center, and your planned ones are listed in the script as comments.
 
@@ -262,13 +264,13 @@ Nothing is sent anywhere by the app itself. It stays offline: you run the Graph 
 
 ## Local storage
 
-Roles and folders are saved to `localStorage` under the key `intuneRbacRoles`. To back up your work or move it to another machine, use **Backup and Import** in the sidebar: it saves one file and reads it back in.
+Roles and folders are saved to `localStorage` under the key `intuneRbacRoles`. To back up your work or move it to another machine, use **Backup and import** in the sidebar: it saves one file and reads it back in.
 
 The Windows app and the browser version each keep their own copy; they don't share roles. A backup file is how you move between them.
 
 Data format is versioned — the app handles migrating from older saves automatically.
 
-If saved data ever can't be read, the app says so when it starts, loads everything it can, and sets the original aside instead of overwriting it. **Backup and Import** then offers it back as a file.
+If saved data ever can't be read, the app says so when it starts, loads everything it can, and sets the original aside instead of overwriting it. **Backup and import** then offers it back as a file.
 
 ---
 

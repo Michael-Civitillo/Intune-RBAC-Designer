@@ -196,7 +196,7 @@ function newPermissionKeys(role) {
 function makeRole(fields = {}) {
   const service = serviceById(fields.service);
   return {
-    id: uid(), name: 'New Role', groupId: null,
+    id: uid(), name: 'New role', groupId: null,
     permissions: new Set(), description: '', notes: {}, assignments: [],
     reviewed: service.date,
     unknown: [], unlisted: [], live: null,
@@ -372,6 +372,7 @@ function showToast(msg, type = '', action = null) {
   }
 
   toast.className = `toast ${type}`;
+  placeToast();
   requestAnimationFrame(() => toast.classList.add('show'));
   clearTimeout(toastTimer);
   // A sticky toast stays until its button is pressed
@@ -385,6 +386,28 @@ function hideToast() {
   // Focus must not be left on a button that is about to disappear
   if (toast.contains(document.activeElement)) document.activeElement.blur();
   toast.classList.remove('show');
+}
+
+// With a dialog open, the toast goes in the free part of the dialog's footer. In its usual place,
+// in the middle of the window, it would lie across the dialog's bottom edge.
+function placeToast() {
+  const toast = document.getElementById('toast');
+  const open  = isDialogOpen();
+  if (toast.classList.contains('in-dialog') !== open) {
+    // Moves there at once, instead of sliding across
+    toast.style.transition = 'none';
+    toast.classList.toggle('in-dialog', open);
+    requestAnimationFrame(() => { toast.style.transition = ''; });
+  }
+  ['left', 'bottom', 'maxWidth'].forEach(side => { toast.style[side] = ''; });
+  if (!open) return;
+  // Measured by layout rather than by what is on screen, which moves while the dialog opens
+  const box     = document.getElementById('dialog-box');
+  const footer  = document.getElementById('dialog-footer');
+  const buttons = [...footer.children].reduce((width, el) => width + el.offsetWidth + 8, 24);
+  toast.style.left     = `${box.offsetLeft + 16}px`;
+  toast.style.maxWidth = `${Math.max(140, box.offsetWidth - buttons - 24)}px`;
+  toast.style.bottom   = `${window.innerHeight - box.offsetTop - box.offsetHeight + Math.max(10, (footer.offsetHeight - toast.offsetHeight) / 2)}px`;
 }
 
 // A toast doesn't vanish from under the pointer, or while its button has the keyboard:
@@ -402,26 +425,46 @@ function initToast() {
   toast.addEventListener('mouseleave', release);
   toast.addEventListener('focusin', hold);
   toast.addEventListener('focusout', () => setTimeout(release, 0));
+
+  window.addEventListener('resize', placeToast);
+  new ResizeObserver(placeToast).observe(document.getElementById('dialog-box'));
 }
 
 // ── Tooltip ───────────────────────────────────────────────────────────────────
 const tooltip = document.getElementById('tooltip');
+let tooltipFollows = false;   // the pointer; one shown for the keyboard stays where it is
 
-function showTooltip(text, e) { tooltip.textContent = text; positionTooltip(e); tooltip.classList.add('visible'); }
-function hideTooltip()        { tooltip.classList.remove('visible'); }
+function showTooltip(text, atX, atY, follow = true) {
+  tooltip.textContent = text;
+  tooltipFollows = follow;
+  positionTooltip(atX, atY);
+  tooltip.classList.add('visible');
+}
+function hideTooltip() { tooltip.classList.remove('visible'); }
 
-function positionTooltip(e) {
+function positionTooltip(atX, atY) {
   const pad = 12, tw = 320;
-  let x = e.clientX + pad, y = e.clientY + pad;
-  if (x + tw > window.innerWidth)  x = Math.max(pad, e.clientX - tw - pad);
+  let x = atX + pad, y = atY + pad;
+  if (x + tw > window.innerWidth)  x = Math.max(pad, atX - tw - pad);
   tooltip.style.left = x + 'px';
   // Descriptions vary a lot in length, so measure the real height before placing vertically
   const th = tooltip.offsetHeight;
-  if (y + th > window.innerHeight) y = Math.max(pad, e.clientY - th - pad);
+  if (y + th > window.innerHeight) y = Math.max(pad, atY - th - pad);
   tooltip.style.top  = y + 'px';
 }
 
-document.addEventListener('mousemove', e => { if (tooltip.classList.contains('visible')) positionTooltip(e); });
+document.addEventListener('mousemove', e => {
+  if (tooltipFollows && tooltip.classList.contains('visible')) positionTooltip(e.clientX, e.clientY);
+});
+
+// Names that are cut short show in full when pointed at. Only those: a tooltip that repeats what
+// can already be read gets in the way, and a screen reader would say the name twice.
+document.addEventListener('mouseover', e => {
+  const name = e.target.closest('.role-name-input, .role-item .role-name, .chip-name, .compare-role-head span');
+  if (!name) return;
+  const cut = name.scrollWidth > name.clientWidth || name.scrollHeight > name.clientHeight + 4;
+  name.title = cut ? (name.value ?? name.textContent) : '';
+});
 
 // ── Dialog ────────────────────────────────────────────────────────────────────
 // One reusable dialog. `body` and `footer` are HTML strings; anything carrying `data-close`
@@ -464,8 +507,9 @@ function openDialog({ eyebrow = '', title, body = '', footer = '', size = 'md', 
   dialogOnClose = onClose;
   overlay.classList.add('open');
   setBackgroundInert(true);
-  const first = footerEl.querySelector('[data-close]') || document.getElementById('dialog-close');
-  if (first) first.focus();
+  // Reading starts at the top: the arrow keys scroll the dialog, and Tab goes to its first control
+  bodyEl.focus({ preventScroll: true });
+  placeToast();
   return { box, body: bodyEl, footer: footerEl };
 }
 
@@ -480,6 +524,22 @@ function closeDialog() {
   dialogOpener  = null;
   if (done) done();
   focusIfPossible(opener);
+  placeToast();
+}
+
+// For the parts of a dialog that are rebuilt as you use them. Runs `draw`, then puts the keyboard
+// back on the control that had it (told by its id or data-* attributes) and leaves a scrolled row
+// of chips where it was.
+function redraw(root, draw) {
+  const had  = root.contains(document.activeElement) ? document.activeElement : null;
+  const same = had && (had.id ? `#${CSS.escape(had.id)}`
+    : had.getAttributeNames().filter(n => n.startsWith('data-')).map(n => `[${n}="${CSS.escape(had.getAttribute(n))}"]`).join(''));
+  const chips = root.querySelector('.compare-pick')?.scrollTop || 0;
+  draw();
+  if (chips) root.querySelector('.compare-pick').scrollTop = chips;
+  const now = same && root.querySelector(same);
+  if (now) now.focus({ preventScroll: true });
+  return !same || !!now;
 }
 
 // While a dialog is up, the page behind it is out of reach of the keyboard too
@@ -503,7 +563,7 @@ function initDialog() {
 }
 
 // ── Popover menu ──────────────────────────────────────────────────────────────
-// items: [{ label, hint?, icon?, onSelect }]
+// items: [{ label, hint?, icon?, onSelect }]. `heading` is a line above them that the hints refer to.
 let openMenuEl     = null;
 let openMenuAnchor = null;   // the button the open menu belongs to
 
@@ -520,11 +580,23 @@ function onMenuOutside(e) {
   if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu();
 }
 
-function openMenu(anchor, items) {
+// The menu is placed by its button, which moves when the window changes size
+function initMenu() {
+  window.addEventListener('resize', () => {
+    if (!openMenuEl) return;
+    const anchor = openMenuAnchor;
+    closeMenu();
+    focusIfPossible(anchor);
+  });
+}
+
+function openMenu(anchor, items, heading = '') {
   closeMenu();
   const menu = document.createElement('div');
   menu.className = 'menu';
   menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', heading || anchor.getAttribute('aria-label') || anchor.textContent.trim());
+  if (heading) menu.innerHTML = `<div class="menu-heading" aria-hidden="true">${escHtml(heading)}</div>`;
   items.forEach(item => {
     const btn = document.createElement('button');
     btn.className = 'menu-item';
@@ -546,7 +618,8 @@ function openMenu(anchor, items) {
     // Tab moves on from the menu's button, as if the menu had never been in the way
     if (e.key === 'Tab')       { closeMenu(); anchor.focus(); }
   });
-  document.body.appendChild(menu);
+  // Kept inside the dialog it belongs to: to a screen reader, nothing outside an open dialog exists
+  (anchor.closest('[role="dialog"], .sidebar') || document.body).appendChild(menu);
 
   const a = anchor.getBoundingClientRect();
   const left = Math.max(8, Math.min(a.left, window.innerWidth - menu.offsetWidth - 8));
@@ -614,7 +687,7 @@ function openSidebar()  { setSidebarOpen(true); }
 function closeSidebar() { setSidebarOpen(false); }
 
 // ── Group Operations ──────────────────────────────────────────────────────────
-function createGroup(name = 'New Folder') {
+function createGroup(name = 'New folder') {
   const group = { id: uid(), name, collapsed: false };
   groups.push(group);
   saveState();
@@ -645,7 +718,7 @@ function deleteGroup(id) {
   renderSidebar();
   refreshGroupSelect();
 
-  const moved = movedIds.length ? ` ${plural(movedIds.length, 'role', 'roles')} moved to No Folder.` : '';
+  const moved = movedIds.length ? ` ${plural(movedIds.length, 'role', 'roles')} moved out of it.` : '';
   showToast(`Folder "${group.name}" deleted.${moved}`, '', {
     label: 'Undo',
     onClick: () => {
@@ -701,10 +774,9 @@ function groupOptionsHtml(role) {
 
 // ── Inline Group Rename ───────────────────────────────────────────────────────
 function startRenameGroup(id) {
-  const nameEl = document.querySelector(`.group-name[data-group-id="${id}"]`);
-  if (!nameEl) return;
-  const group = groups.find(g => g.id === id);
-  if (!group) return;
+  const header = document.querySelector(`.group-block[data-group-id="${id}"] .group-header`);
+  const group  = groups.find(g => g.id === id);
+  if (!header || !group || header.classList.contains('renaming')) return;
 
   const original = group.name;
   const input = document.createElement('input');
@@ -713,23 +785,31 @@ function startRenameGroup(id) {
   input.maxLength = 60;
   input.setAttribute('aria-label', 'Folder name');
 
-  nameEl.replaceWith(input);
+  header.classList.add('renaming');
+  header.querySelector('.group-toggle').after(input);
   input.focus();
   input.select();
+  scrollListTo(header);
 
   let done = false;
-  function commit() {
+  function commit(byKeyboard) {
     if (done) return;
     done = true;
     renameGroup(id, input.value.trim() || original);
+    if (byKeyboard) focusGroup(id);
   }
 
   input.addEventListener('click', e => e.stopPropagation());
   input.addEventListener('keydown', e => {
-    if (e.key === 'Enter')  { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { input.value = original; commit(); }
+    if (e.key === 'Enter')  { e.preventDefault(); commit(true); }
+    if (e.key === 'Escape') { e.stopPropagation(); input.value = original; commit(true); }
   });
-  input.addEventListener('blur', commit);
+  input.addEventListener('blur', () => commit(false));
+}
+
+// The list is rebuilt whenever a folder changes; this puts the keyboard back on the folder
+function focusGroup(id) {
+  document.querySelector(`.group-block[data-group-id="${id}"] .group-toggle`)?.focus();
 }
 
 // ── Role Operations ───────────────────────────────────────────────────────────
@@ -749,11 +829,12 @@ function addRole(role) {
   editorTab   = 'permissions';
   saveState();
   render();
+  revealActiveRole();
   closeSidebar();
   return role;
 }
 
-function createRole(name = 'New Role', groupId = null, service = 'intune') {
+function createRole(name = 'New role', groupId = null, service = 'intune') {
   const role = addRole(makeRole({ name, groupId, service }));
   setTimeout(() => {
     const input = document.querySelector('.role-name-input');
@@ -786,6 +867,7 @@ function duplicateRole(id) {
   activeRoleId = copy.id;
   saveState();
   render();
+  revealActiveRole();
   showToast(`"${src.name}" duplicated.`, 'success');
 }
 
@@ -801,6 +883,7 @@ function deleteRole(id) {
   }
   saveState();
   render();
+  revealActiveRole();
 
   showToast(`"${role.name || 'Unnamed role'}" deleted.`, '', {
     label: 'Undo',
@@ -810,11 +893,33 @@ function deleteRole(id) {
       activeRoleId = role.id;
       saveState();
       render();
+      revealActiveRole();
     }
   });
 }
 
 function getActiveRole() { return roles.find(r => r.id === activeRoleId) || null; }
+
+// Brings the open role into view in the list, for when it was the app that picked it rather than
+// a click on its row: its folder is opened, and the list scrolled to it.
+function revealActiveRole() {
+  const group = groups.find(g => g.id === getActiveRole()?.groupId);
+  if (group?.collapsed) {
+    group.collapsed = false;
+    saveState();
+    renderSidebar();
+  }
+  const row = document.querySelector('.role-item.active');
+  if (row) scrollListTo(row);
+}
+
+// Scrolls the role list, and nothing else, just far enough to show `el`
+function scrollListTo(el) {
+  const list = document.getElementById('roles-list');
+  const view = list.getBoundingClientRect(), box = el.getBoundingClientRect();
+  if (box.top < view.top) list.scrollTop -= view.top - box.top + 8;
+  else if (box.bottom > view.bottom) list.scrollTop += box.bottom - view.bottom + 8;
+}
 
 function selectRole(id) {
   activeRoleId = id;
@@ -829,6 +934,7 @@ function showRolePermission(roleId, category, action) {
   filterMode   = 'all';
   editorTab    = 'permissions';
   render();
+  revealActiveRole();
   closeSidebar();
 
   const row = [...document.querySelectorAll('#permissions-pane .perm-row')]
@@ -846,7 +952,7 @@ function openNewRoleMenu(anchor) {
   openMenu(anchor, [
     { label: 'Blank role', hint: 'Start with nothing selected', icon: ICON.plus, onSelect: () => createRole() },
     { label: 'From a built-in role', hint: "Start from one of Microsoft's roles and trim it", icon: ICON.template, onSelect: () => openBuiltInDialog() },
-    { label: 'Windows 365 role', hint: 'For managing Cloud PCs; it has its own permission list', icon: ICON.monitor, onSelect: () => createRole('New Role', null, 'windows365') },
+    { label: 'Windows 365 role', hint: 'For managing Cloud PCs; it has its own permission list', icon: ICON.monitor, onSelect: () => createRole('New role', null, 'windows365') },
     { label: 'Import from a file', hint: 'A backup, or roles exported from Intune', icon: ICON.upload, onSelect: () => openDataDialog() },
   ]);
 }
@@ -1032,12 +1138,23 @@ function updateRoleIndicators(role) {
   updateSidebarRole(role, findings);
 }
 
+// What a screen reader says after the name of a role in the list. On screen it is a tag, a dot
+// and a number.
+function roleRowDetails(role, warns) {
+  return [
+    role.service === 'windows365' && 'Windows 365 role',
+    plural(role.permissions.size, 'permission', 'permissions'),
+    warns && `${plural(warns, 'thing', 'things')} to check`,
+  ].filter(Boolean).map(part => `, ${part}`).join('');
+}
+
 function updateSidebarRole(role, findings = runChecks(role, roles)) {
   const item = document.querySelector(`.role-item[data-id="${role.id}"]`);
   if (!item) return;
   item.querySelector('.role-count').textContent = role.permissions.size;
   const flag = item.querySelector('.role-flag');
   const warns = findings.filter(f => f.level === 'warn').length;
+  item.querySelector('.role-details').textContent = roleRowDetails(role, warns);
   flag.hidden = warns === 0;
   flag.title = warns ? `${plural(warns, 'thing', 'things')} to check` : '';
 }
@@ -1056,8 +1173,9 @@ function updateCategoryHeader(category) {
   const badge = block.querySelector('.category-badge');
   badge.textContent = hasSelected ? `${selCount}/${total}` : total;
   badge.classList.toggle('has-selected', hasSelected);
-  const toggleBtn = block.querySelector('.category-toggle-all');
-  if (toggleBtn) toggleBtn.textContent = selCount === total ? 'Clear all' : 'Select all';
+  const all = block.querySelector('.category-toggle-all');
+  all.textContent = selCount === total ? 'Clear all' : 'Select all';
+  all.setAttribute('aria-label', `${all.textContent} in ${catLabel(category)}`);
 }
 
 function renderCategoryCheckboxes(category) {
@@ -1075,7 +1193,7 @@ function renderCategoryCheckboxes(category) {
 
 function setCategoryCollapsed(block, collapsed) {
   block.classList.toggle('collapsed', collapsed);
-  block.querySelector('.category-header').setAttribute('aria-expanded', String(!collapsed));
+  block.querySelector('.category-toggle').setAttribute('aria-expanded', String(!collapsed));
 }
 
 // Long descriptions are clamped to three lines. Offer "Show more" only where text is
@@ -1145,6 +1263,8 @@ function applyFilter() {
   const q         = searchQuery.toLowerCase().trim();
   const freshKeys = new Set(newPermissionKeys(role));
   if (filterMode === 'new' && freshKeys.size === 0) filterMode = 'all';
+  // While filtering, every match is shown expanded and the bulk controls step aside
+  const filtering = !!q || filterMode !== 'all';
   let shown = 0;
 
   pane.querySelectorAll('.category-block').forEach(block => {
@@ -1171,11 +1291,12 @@ function applyFilter() {
 
     block.querySelector('.category-name').innerHTML = highlight(catLabel(cat), q);
     block.classList.toggle('hidden', visible === 0);
+    const toggle = block.querySelector('.category-toggle');
+    toggle.setAttribute('aria-expanded', String(filtering || !block.classList.contains('collapsed')));
+    toggle.setAttribute('aria-disabled', String(filtering));
     shown += visible;
   });
 
-  // While filtering, every match is shown expanded and the bulk controls step aside
-  const filtering = !!q || filterMode !== 'all';
   pane.classList.toggle('is-filtering', filtering);
   pane.classList.toggle('is-searching', !!q);
   pane.dataset.filter = filterMode;
@@ -1333,11 +1454,12 @@ function renderRoleItem(role) {
         <circle cx="3" cy="13" r="1.5"/><circle cx="7" cy="13" r="1.5"/>
       </svg>
     </div>
-    <div class="role-icon ${hueClass(role.id)}">${escHtml(initials(role.name))}</div>
-    <div class="role-name" title="${escHtml(role.name)}">${escHtml(role.name || 'Unnamed role')}</div>
-    ${role.service === 'windows365' ? '<span class="service-tag" title="Windows 365 role">W365</span>' : ''}
-    <span class="role-flag" title="${warns ? `${plural(warns, 'thing', 'things')} to check` : ''}"${warns ? '' : ' hidden'}></span>
-    <div class="role-count" title="Permissions selected">${role.permissions.size}</div>
+    <div class="role-icon ${hueClass(role.id)}" aria-hidden="true">${escHtml(initials(role.name))}</div>
+    <div class="role-name">${escHtml(role.name || 'Unnamed role')}</div>
+    <span class="visually-hidden role-details">${roleRowDetails(role, warns)}</span>
+    ${role.service === 'windows365' ? '<span class="service-tag" title="Windows 365 role" aria-hidden="true">W365</span>' : ''}
+    <span class="role-flag" title="${warns ? `${plural(warns, 'thing', 'things')} to check` : ''}" aria-hidden="true"${warns ? '' : ' hidden'}></span>
+    <div class="role-count" title="Permissions selected" aria-hidden="true">${role.permissions.size}</div>
   `;
 
   // Click (or Enter / Space) to select
@@ -1384,14 +1506,13 @@ function renderSidebar() {
 
     const header = document.createElement('div');
     header.className = 'group-header';
-    header.tabIndex = 0;
-    header.setAttribute('role', 'button');
-    header.setAttribute('aria-expanded', String(!group.collapsed));
     header.innerHTML = `
-      ${icon(ICON.chevron, 13, 'class="group-chevron" stroke-width="2.5"')}
-      ${FOLDER_ICON(14, 'group-folder-icon')}
-      <span class="group-name" data-group-id="${group.id}" title="Double-click to rename">${escHtml(group.name)}</span>
-      <span class="group-count">${groupRoles.length}</span>
+      <button class="group-toggle" aria-expanded="${!group.collapsed}" aria-label="${escAttr(group.name)}, ${plural(groupRoles.length, 'role', 'roles')}">
+        ${icon(ICON.chevron, 13, 'class="group-chevron" stroke-width="2.5"')}
+        ${FOLDER_ICON(14, 'group-folder-icon')}
+        <span class="group-name" title="${escAttr(group.name)} (double-click to rename)">${escHtml(group.name)}</span>
+      </button>
+      <span class="group-count" aria-hidden="true">${groupRoles.length}</span>
       <div class="group-actions">
         <button class="group-add-btn" title="Add role to this folder" aria-label="Add role to ${escAttr(group.name)}">${icon(ICON.plus, 13, 'stroke-width="2.4"')}</button>
         <button class="group-rename-btn" title="Rename folder" aria-label="Rename ${escAttr(group.name)}">${icon(ICON.pencil, 12)}</button>
@@ -1404,14 +1525,7 @@ function renderSidebar() {
       if (suppressNextClick) return;
       if (e.target.closest('.group-actions')) return;
       toggleGroupCollapse(group.id);
-    });
-
-    header.addEventListener('keydown', e => {
-      if (e.target !== header) return;
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      toggleGroupCollapse(group.id);
-      document.querySelector(`.group-block[data-group-id="${group.id}"] .group-header`)?.focus();
+      focusGroup(group.id);
     });
 
     // Double-click group name to rename
@@ -1422,7 +1536,7 @@ function renderSidebar() {
 
     header.querySelector('.group-add-btn').addEventListener('click', e => {
       e.stopPropagation();
-      createRole('New Role', group.id);
+      createRole('New role', group.id);
     });
 
     header.querySelector('.group-rename-btn').addEventListener('click', e => {
@@ -1462,7 +1576,7 @@ function renderSidebar() {
     if (groups.length > 0) {
       const label = document.createElement('div');
       label.className = 'ungrouped-label';
-      label.textContent = 'No Folder';
+      label.textContent = 'No folder';
       list.appendChild(label);
     }
 
@@ -1493,22 +1607,26 @@ function renderEmptyState(panel) {
         ? 'Pick a role from the list to edit its permissions, or start a new one.'
         : 'Work out exactly which Intune permissions a custom role needs before you build it in the admin center.'}</p>
       <div class="empty-actions">
-        <button class="btn btn-primary btn-lg" id="btn-empty-new-role">${icon(ICON.plus, 16, 'stroke-width="2.4"')} New Role</button>
+        <button class="btn btn-primary btn-lg" id="btn-empty-new-role">${icon(ICON.plus, 16, 'stroke-width="2.4"')} New role</button>
         <button class="btn btn-secondary btn-lg" id="btn-empty-built-in">${icon(ICON.template, 16)} Start from a built-in role</button>
       </div>
+      <p class="empty-import">Already have roles in Intune, or a backup? <button class="link-btn" id="btn-empty-import">Import them</button></p>
       <ol class="empty-steps">
         <li><span class="step-num">1</span>Name the role</li>
         <li><span class="step-num">2</span>Tick the permissions it needs</li>
-        <li><span class="step-num">3</span>Export to Excel or an image</li>
+        <li><span class="step-num">3</span>Export it, or create it in Intune</li>
       </ol>
     </div>`;
   document.getElementById('btn-empty-new-role').addEventListener('click', () => createRole());
   document.getElementById('btn-empty-built-in').addEventListener('click', () => openBuiltInDialog());
+  document.getElementById('btn-empty-import').addEventListener('click', () => openDataDialog());
 }
 
+// As tall as its text. (scrollHeight leaves the borders out; without them there is always a
+// little to scroll.)
 function autoGrow(textarea) {
   textarea.style.height = 'auto';
-  textarea.style.height = textarea.scrollHeight + 'px';
+  textarea.style.height = `${textarea.scrollHeight + textarea.offsetHeight - textarea.clientHeight}px`;
 }
 
 function renderMainPanel() {
@@ -1519,6 +1637,7 @@ function renderMainPanel() {
 
   panel.innerHTML = `
     <div class="role-editor">
+      <h2 class="visually-hidden" id="role-heading">${escHtml(role.name || 'Unnamed role')}</h2>
       <div class="role-editor-header">
         <div class="inner">
           <input class="role-name-input" type="text" value="${escHtml(role.name)}"
@@ -1558,8 +1677,9 @@ function renderMainPanel() {
     role.name = e.target.value;
     const nameEl = document.querySelector(`.role-item[data-id="${role.id}"] .role-name`);
     const iconEl = document.querySelector(`.role-item[data-id="${role.id}"] .role-icon`);
-    if (nameEl) { nameEl.textContent = role.name || 'Unnamed role'; nameEl.title = role.name; }
+    if (nameEl) nameEl.textContent = role.name || 'Unnamed role';
     if (iconEl) iconEl.textContent = initials(role.name);
+    document.getElementById('role-heading').textContent = role.name || 'Unnamed role';
     roleChanged(role);
   });
   nameInput.addEventListener('keydown', e => {
@@ -1648,8 +1768,8 @@ function renderPermissionsTab(body, role) {
           <span>Descriptions</span>
         </label>
         <div class="toolbar-group">
-          <button class="btn btn-ghost btn-sm" id="btn-expand-all" title="Expand all categories" aria-label="Expand all categories">${icon(ICON.expand, 15)}<span class="btn-label">Expand All</span></button>
-          <button class="btn btn-ghost btn-sm" id="btn-collapse-all" title="Collapse all categories" aria-label="Collapse all categories">${icon(ICON.collapse, 15)}<span class="btn-label">Collapse All</span></button>
+          <button class="btn btn-ghost btn-sm" id="btn-expand-all" title="Expand all categories" aria-label="Expand all categories">${icon(ICON.expand, 15)}<span class="btn-label">Expand all</span></button>
+          <button class="btn btn-ghost btn-sm" id="btn-collapse-all" title="Collapse all categories" aria-label="Collapse all categories">${icon(ICON.collapse, 15)}<span class="btn-label">Collapse all</span></button>
         </div>
       </div>
     </div>
@@ -1725,13 +1845,10 @@ function renderPermissionsTab(body, role) {
       if (document.getElementById('permissions-pane').classList.contains('is-filtering')) return;
       setCategoryCollapsed(block, !block.classList.contains('collapsed'));
     };
+    // The whole header responds to the mouse; for the keyboard there is a button inside it
     header.addEventListener('click', e => {
       if (e.target.closest('.category-toggle-all')) return;
       toggle();
-    });
-    header.addEventListener('keydown', e => {
-      if (e.target !== header) return;
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
     });
   });
 
@@ -1772,28 +1889,44 @@ function renderPermissionsTab(body, role) {
     if (noteBtn) editNote(noteBtn.closest('.perm-row'));
   });
 
-  // With descriptions hidden, the full text is still one hover away
+  // With descriptions hidden, the full text is still one hover away, or one Tab
   body.querySelectorAll('.perm-label').forEach(label => {
     const desc = label.closest('.perm-row').dataset.desc;
-    label.addEventListener('mouseenter', e => { if (!showDescriptions) showTooltip(desc, e); });
+    label.addEventListener('mouseenter', e => { if (!showDescriptions) showTooltip(desc, e.clientX, e.clientY); });
     label.addEventListener('mouseleave', hideTooltip);
   });
+  const pane = document.getElementById('permissions-pane');
+  pane.addEventListener('focusin', e => {
+    const label = !showDescriptions && e.target.matches('input[type="checkbox"]:focus-visible') && e.target.closest('.perm-label');
+    if (!label) return;
+    // Once the row has been scrolled into view
+    requestAnimationFrame(() => {
+      if (document.activeElement !== e.target) return;
+      const { left, bottom } = label.getBoundingClientRect();
+      showTooltip(label.closest('.perm-row').dataset.desc, left + 32, bottom - 16, false);
+    });
+  });
+  pane.addEventListener('focusout', hideTooltip);
+  pane.addEventListener('scroll', () => { if (!tooltipFollows) hideTooltip(); }, { passive: true });
 
   applyFilter();
 }
 
 function renderPermissionCategories(role) {
   const fresh = new Set(newPermissionKeys(role));
+  let n = 0;   // ties each checkbox to its name and its description
   return serviceOf(role).categories.map(cat => {
     const selCount = cat.permissions.filter(p => role.permissions.has(permKey(cat.category, p.action))).length;
     const hasSelected = selCount > 0;
     const total = cat.permissions.length;
     return `
       <section class="category-block${hasSelected ? ' has-selected' : ' collapsed'}" data-cat="${escAttr(cat.category)}">
-        <div class="category-header${hasSelected ? ' has-selected' : ''}" role="button" tabindex="0" aria-expanded="${hasSelected}">
-          ${icon(ICON.chevron, 15, 'class="category-chevron" stroke-width="2.4"')}
-          <span class="category-name">${escHtml(catLabel(cat.category))}</span>
-          <button class="category-toggle-all" data-cat="${escAttr(cat.category)}">${selCount === total ? 'Clear all' : 'Select all'}</button>
+        <div class="category-header${hasSelected ? ' has-selected' : ''}">
+          <h3 class="category-heading"><button class="category-toggle" aria-expanded="${hasSelected}">
+            ${icon(ICON.chevron, 15, 'class="category-chevron" stroke-width="2.4"')}
+            <span class="category-name">${escHtml(catLabel(cat.category))}</span>
+          </button></h3>
+          <button class="category-toggle-all" data-cat="${escAttr(cat.category)}" aria-label="${selCount === total ? 'Clear all' : 'Select all'} in ${escAttr(catLabel(cat.category))}">${selCount === total ? 'Clear all' : 'Select all'}</button>
           <span class="category-badge${hasSelected ? ' has-selected' : ''}" title="Selected / available">${hasSelected ? `${selCount}/${total}` : total}</span>
         </div>
         <div class="category-body">
@@ -1801,6 +1934,7 @@ function renderPermissionCategories(role) {
             const key     = permKey(cat.category, perm.action);
             const checked = role.permissions.has(key);
             const isLong  = perm.description.length > CLAMP_FROM;
+            const id      = `perm-${n++}`;
             const flags   =
               (fresh.has(key)
                 ? `<span class="perm-flag perm-flag-new" title="Added by Microsoft on ${escAttr(formatDate(perm.added))}">${icon(ICON.sparkle, 11, 'stroke-width="2.4"')}New</span>`
@@ -1811,10 +1945,10 @@ function renderPermissionCategories(role) {
             return `
               <div class="perm-row${checked ? ' selected' : ''}" data-cat="${escAttr(cat.category)}" data-action="${escAttr(perm.action)}" data-desc="${escAttr(perm.description)}">
                 <label class="perm-label">
-                  <input type="checkbox" ${checked ? 'checked' : ''}/>
+                  <input type="checkbox" aria-labelledby="${id}-name" aria-describedby="${id}-desc" ${checked ? 'checked' : ''}/>
                   <span class="perm-main">
-                    <span class="perm-title"><span class="perm-action">${escHtml(perm.action)}</span>${flags}</span>
-                    <span class="perm-desc${isLong ? ' is-long' : ''}">${escHtml(perm.description)}</span>
+                    <span class="perm-title" id="${id}-name"><span class="perm-action">${escHtml(perm.action)}</span>${flags}</span>
+                    <span class="perm-desc${isLong ? ' is-long' : ''}" id="${id}-desc">${escHtml(perm.description)}</span>
                   </span>
                 </label>
                 ${isLong ? '<button type="button" class="perm-more" aria-expanded="false" hidden>Show more</button>' : ''}
@@ -1856,29 +1990,41 @@ const SIDEBAR_WIDTH_KEY = 'intuneRbacSidebarWidth';
 const SIDEBAR_MIN_WIDTH = 200;
 const SIDEBAR_MAX_WIDTH = 520;
 
+// `width` in pixels, or null for the default
+function setSidebarWidth(width, remember = true) {
+  const sidebar = document.getElementById('sidebar');
+  const clamped = width === null ? null : Math.round(Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, width)));
+  sidebar.style.width = clamped === null ? '' : `${clamped}px`;
+  document.getElementById('sidebar-resize-handle')
+    .setAttribute('aria-valuenow', clamped ?? Math.round(sidebar.getBoundingClientRect().width));
+  if (!remember) return;
+  if (clamped === null) localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+  else localStorage.setItem(SIDEBAR_WIDTH_KEY, clamped);
+}
+
 function loadSidebarWidth() {
-  const width = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10);
-  if (!width) return;
-  const clamped = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, width));
-  document.getElementById('sidebar').style.width = clamped + 'px';
+  setSidebarWidth(parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10) || null, false);
 }
 
 function initSidebarResize() {
   const handle  = document.getElementById('sidebar-resize-handle');
   const sidebar = document.getElementById('sidebar');
+  handle.setAttribute('aria-valuemin', SIDEBAR_MIN_WIDTH);
+  handle.setAttribute('aria-valuemax', SIDEBAR_MAX_WIDTH);
 
   handle.addEventListener('mousedown', e => {
     e.preventDefault();
     const startX     = e.clientX;
     const startWidth = sidebar.getBoundingClientRect().width;
+    let width = null;
 
     handle.classList.add('resizing');
     document.body.style.cursor     = 'col-resize';
     document.body.style.userSelect = 'none';
 
     function onMouseMove(e) {
-      const newWidth = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, startWidth + e.clientX - startX));
-      sidebar.style.width = newWidth + 'px';
+      width = startWidth + e.clientX - startX;
+      setSidebarWidth(width, false);
     }
 
     function onMouseUp() {
@@ -1887,7 +2033,7 @@ function initSidebarResize() {
       document.body.style.userSelect = '';
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseup',   onMouseUp);
-      if (sidebar.style.width) localStorage.setItem(SIDEBAR_WIDTH_KEY, Math.round(parseFloat(sidebar.style.width)));
+      if (width !== null) setSidebarWidth(width);
     }
 
     document.addEventListener('mousemove', onMouseMove);
@@ -1895,9 +2041,15 @@ function initSidebarResize() {
   });
 
   // Double-click the handle to go back to the default width
-  handle.addEventListener('dblclick', () => {
-    sidebar.style.width = '';
-    localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+  handle.addEventListener('dblclick', () => setSidebarWidth(null));
+
+  handle.addEventListener('keydown', e => {
+    const now  = sidebar.getBoundingClientRect().width;
+    const step = e.shiftKey ? 48 : 16;
+    const to   = { ArrowLeft: now - step, ArrowRight: now + step, Home: SIDEBAR_MIN_WIDTH, End: SIDEBAR_MAX_WIDTH, Enter: null }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    setSidebarWidth(to);
   });
 }
 
@@ -1905,6 +2057,7 @@ function initSidebarResize() {
 function initShortcuts() {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      hideTooltip();
       if (openMenuEl) closeMenu();
       else if (isDialogOpen()) closeDialog();
       else closeSidebar();
@@ -1931,6 +2084,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initSidebarResize();
   initShortcuts();
   initDialog();
+  initMenu();
   initToast();
 
   document.getElementById('btn-dark-mode').addEventListener('click', () => {
