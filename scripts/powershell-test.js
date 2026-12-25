@@ -22,7 +22,8 @@ const { loadApp } = require('./load-app');
 const PATHS = { intune: '/beta/deviceManagement/roleDefinitions', windows365: '/beta/roleManagement/cloudPC/roleDefinitions' };
 const PAGE = 2;
 
-function startGraph({ intune = [], windows365 = [], approval = null, approved = null } = {}) {
+// `hidden`: this account isn't shown the approval requests it makes
+function startGraph({ intune = [], windows365 = [], approval = null, approved = null, hidden = false } = {}) {
   const roles = { intune: new Map(intune.map(r => [r.id, r])), windows365: new Map(windows365.map(r => [r.id, r])) };
   const requests = new Map();   // approval request ID -> { method, url, body, polls, status }
   const log = [];
@@ -43,7 +44,7 @@ function startGraph({ intune = [], windows365 = [], approval = null, approved = 
         const id = /requestId eq '([^']+)'/.exec(url.searchParams.get('$filter') || '')?.[1];
         const found = requests.get(id);
         if (found && found.status === 'needsApproval' && ++found.polls > 2) found.status = approval;
-        return send(200, { value: found ? [{ id, status: found.status }] : [] });
+        return send(200, { value: found && !hidden ? [{ id, status: found.status }] : [] });
       }
 
       const service = Object.keys(PATHS).find(s => url.pathname.startsWith(PATHS[s]));
@@ -221,6 +222,44 @@ const tests = {
     assert.deepStrictEqual([...graph.requests.values()].map(r => [r.reason, r.status]), [['Ticket 42, Zo\u00eb', 'completed'], ['Ticket 42, Zo\u00eb', 'completed']]);
     assert.deepStrictEqual(allowed(graph.roles('intune')[0]), WANTED);
     assert.strictEqual(graph.roles('intune').length, 2);
+    graph.stop();
+  },
+
+  async 'asks, rather than waiting for ever, when it can\'t see the request'(ps) {
+    const a = edited([LIVE], addAndRemove);
+    const graph = await startGraph({ intune: [LIVE], approval: 'approved', hidden: true });
+    // yes to the update, a reason, Enter once it has been approved
+    const { out } = await run(ps, scriptFor(a), graph, ['y', 'Because', '', 'n']);
+    assert.match(out, /can't be looked up from here: this account can't see it\. Press Enter once it has been approved: Saved, and checked\./, out);
+    assert.deepStrictEqual(allowed(graph.roles('intune')[0]), WANTED);
+    graph.stop();
+  },
+
+  async 'isn\'t put off by spaces in a live name'(ps) {
+    const spaced = { ...LIVE, displayName: ' App  team ' };
+    const a = edited([spaced], addAndRemove);
+    const graph = await startGraph({ intune: [spaced] });
+    const { out } = await run(ps, scriptFor(a), graph, ['y', 'n']);
+    assert.match(out, /Saved, and checked\./, out);
+    assert.deepStrictEqual(allowed(graph.roles('intune')[0]), WANTED);
+    // But a different name is still somebody else's change
+    const renamed = await startGraph({ intune: [{ ...LIVE, displayName: 'App teams' }] });
+    const stopped = await run(ps, scriptFor(a), renamed);
+    assert.match(stopped.out, /somebody has changed this role.*\* Name: App teams/, stopped.out);
+    assert.strictEqual(renamed.log.length, 0);
+    [graph, renamed].forEach(g => g.stop());
+  },
+
+  async 'makes another role beside a live one, under another name'(ps) {
+    const a = edited([LIVE], addAndRemove);
+    const graph = await startGraph({ intune: [LIVE] });
+    const as = name => run(ps, a.run(name => buildPowerShell([rolePlan(roles[0], { asNew: true, name })]), name), graph, name === 'App team' ? [] : ['n']);
+    const same = await as('App team');
+    assert.match(same.out, /already exists in this tenant, so nothing was created.*give this one a different name/, same.out);
+    assert.strictEqual(graph.log.length, 0);
+    const other = await as('App team North');
+    assert.match(other.out, /Saved, and checked\./, other.out);
+    assert.deepStrictEqual(graph.roles('intune').map(r => [r.displayName, allowed(r).length]), [['App team', 3], ['App team North', 3]]);
     graph.stop();
   },
 

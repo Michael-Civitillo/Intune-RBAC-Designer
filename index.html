@@ -9,6 +9,12 @@
 </head>
 <body>
 
+  <!-- ── Shown while saving fails; see persist() ── -->
+  <div class="save-problem" id="save-problem" role="alert" hidden>
+    <span><strong>Your changes aren't being saved.</strong> The storage this app may use on this PC is full. Save a backup file before you close this window, or they will be lost.</span>
+    <button class="btn btn-secondary btn-sm" id="btn-save-problem">Save backup file</button>
+  </div>
+
   <!-- ── Top bar (small screens only) ── -->
   <header class="mobile-bar">
     <button class="icon-btn" id="btn-open-sidebar" title="Show roles" aria-label="Show roles" aria-controls="sidebar" aria-expanded="false">

@@ -3,6 +3,7 @@
 //
 //   node scripts/smoke-test.js "dist/win-unpacked/Intune RBAC Designer.exe"
 
+const { execFileSync } = require('child_process');
 const { _electron: electron } = require('playwright-core');
 const fs = require('fs');
 const os = require('os');
@@ -113,6 +114,17 @@ async function nextExport(dir, pattern, trigger) {
   }
   await page.emulateMedia({ reducedMotion: null });
 
+  // Storage that is full. The app has to say that it can't save, and until when.
+  await page.evaluate(() => {
+    window.realSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  });
+  await page.fill('#role-name-input', 'Never saved');
+  check('a save that is refused is said out loud', await page.isVisible('#save-problem'));
+  await page.evaluate(() => { Storage.prototype.setItem = window.realSetItem; });
+  await page.fill('#role-name-input', 'Smoke Test Role');
+  check('until saving works again', !(await page.isVisible('#save-problem')));
+
   check('served from its own origin', (await page.evaluate(() => location.origin)) === 'app://designer',
     await page.evaluate(() => location.href));
 
@@ -146,6 +158,28 @@ async function nextExport(dir, pattern, trigger) {
   const png = await nextExport(downloads, /^Intune-RBAC-Comparison-.*\.png$/, () => page.click('#btn-export-image'));
   check('comparison image lands in Downloads',
     !!png && fs.readFileSync(png).subarray(1, 4).toString() === 'PNG', String(png));
+
+  // A Downloads folder that takes no files, as when security software guards it
+  if (process.platform === 'win32') {
+    const locked = fs.mkdtempSync(path.join(os.tmpdir(), 'intune-rbac-designer-locked-'));
+    execFileSync('icacls', [locked, '/deny', '*S-1-1-0:(WD,AD)']);
+    await app.evaluate(({ app, dialog }, dir) => {
+      app.setPath('downloads', dir);
+      global.told = [];
+      dialog.showMessageBox = async (...args) => { global.told.push(args[args.length - 1].message); return { response: 0 }; };
+    }, locked);
+    await page.click('#btn-export-excel');
+    let told = [];
+    for (let i = 0; i < 40 && !told.length; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      told = await app.evaluate(() => global.told);
+    }
+    const claims = await page.evaluate(() => document.getElementById('toast').classList.contains('show'));
+    check('a file that can\'t be written is owned up to', told.length === 1 && /\.xlsx wasn't saved\.$/.test(told[0]) && !claims, JSON.stringify({ told, claims }));
+    await app.evaluate(({ app }, dir) => { app.setPath('downloads', dir); }, downloads);
+    execFileSync('icacls', [locked, '/remove:d', '*S-1-1-0']);
+    fs.rmSync(locked, { recursive: true, force: true });
+  }
 
   await page.screenshot({ path: path.join(path.dirname(exe), '..', 'smoke-test.png') }).catch(() => {});
   check('no script errors', pageErrors.length === 0, pageErrors.join(' | '));

@@ -70,11 +70,19 @@ function loadGraphIds() {
   try {
     const saved = JSON.parse(localStorage.getItem(GRAPH_IDS_KEY));
     if (saved && saved.ids && typeof saved.ids === 'object') {
+      const ids = Object.fromEntries(Object.entries(saved.ids).filter(([, id]) => isActionId(id)));
+      // An update of the app may have brought a permission's new name
+      PERMISSION_RENAMES.forEach(({ category, from, to }) => {
+        const oldKey = permKey(category, from), newKey = permKey(category, to);
+        if (!(oldKey in ids)) return;
+        ids[newKey] = ids[newKey] || ids[oldKey];
+        delete ids[oldKey];
+      });
       const others = Object.entries(saved.others || {}).filter(([id, name]) => isActionId(id) && Array.isArray(name) && name.length === 2);
-      graphIds = { ids: saved.ids, others: Object.fromEntries(others), loadedAt: saved.loadedAt || null, source: saved.source || '' };
+      graphIds = { ids, others: Object.fromEntries(others), loadedAt: saved.loadedAt || null, source: saved.source || '' };
     }
   } catch { /* keep the empty default */ }
-  // An update of the app may have brought a permission the tenant's list already had
+  // Or a permission that is new to the app, but that the tenant's list already had
   Object.entries(graphIds.others).forEach(([id, [category, action]]) => {
     const key = CATALOG_BY_NAME.get(`${normName(category)}|${normName(action)}`);
     if (!key) return;
@@ -83,7 +91,7 @@ function loadGraphIds() {
   });
 }
 
-function saveGraphIds() { localStorage.setItem(GRAPH_IDS_KEY, JSON.stringify(graphIds)); }
+function saveGraphIds() { persistOrWarn(GRAPH_IDS_KEY, JSON.stringify(graphIds)); }
 
 // How many of Intune's permissions have a known ID
 function graphIdCount() {
@@ -173,20 +181,33 @@ function unlistedName(id) {
   return graphIds.others[id] ? graphIds.others[id].join(' – ') : id;
 }
 
+// Where the views and exports put such permissions, after everything the list does have
+const UNLISTED_CATEGORY = "Not in this app's list";
+function unlistedIn(someRoles) { return [...new Set(someRoles.flatMap(r => r.unlisted || []))]; }
+
 // A role may hold a permission only as an ID, because the list didn't have it at the time. Once
 // it can be recognised (a newer list, or IDs loaded since), it becomes an ordinary tick.
 // Returns whether that happened anywhere.
 function recogniseUnlisted() {
   let changed = false;
-  roles.filter(r => r.unlisted.length).forEach(role => {
+  roles.forEach(role => {
+    const inLive = role.live ? unlistedIds(role.live.actions) : [];
+    if (!role.unlisted.length && !inLive.length) return;
     const findKey = keyFinder(role.service);
     role.unlisted = role.unlisted.filter(id => {
       const key = findKey(id);
       if (!key) return true;
       role.permissions.add(key);
-      if (role.live && Object.hasOwn(role.live.actions, id)) role.live.actions[id] = key;
       changed = true;
       return false;
+    });
+    // The record of the live role learns it even if it was removed from this one. Otherwise the
+    // next import would take it for something new in Intune, and put it back.
+    inLive.forEach(id => {
+      const key = findKey(id);
+      if (!key) return;
+      role.live.actions[id] = key;
+      changed = true;
     });
   });
   if (changed) saveState();
@@ -197,16 +218,31 @@ function recogniseUnlisted() {
 const ROLE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 // Reads GET /deviceManagement/roleDefinitions, or /roleManagement/cloudPC/roleDefinitions for
-// Windows 365. Returns [{ id, service, name, description, builtIn, actions }], with `actions` as
-// in role.live.
+// Windows 365. Returns [{ id, service, name, description, builtIn, actions, cut }], with
+// `actions` as in role.live.
+//
+// `cut` marks a role whose permissions aren't all there. PowerShell's ConvertTo-Json only goes two
+// levels deep unless it is told otherwise, and writes a line of text for whatever is below that.
+// Taken as it stands, such a role would seem to have lost permissions.
 function readRoleDefinitions(data) {
-  const list   = v => (Array.isArray(v) ? v : []);
-  const parts  = def => [...list(def.rolePermissions), ...list(def.permissions)].filter(p => p && typeof p === 'object');
-  const nested = (part, field) => list(part.resourceActions).flatMap(ra => list(ra && ra[field]));
+  let cut = false;
+  const list = v => {
+    if (v == null) return [];
+    if (typeof v !== 'object') { cut = true; return []; }
+    return Array.isArray(v) ? v : [v];
+  };
+  const objects = v => list(v).filter(x => {
+    if (x && typeof x === 'object') return true;
+    if (x != null) cut = true;
+    return false;
+  });
+  const parts  = def => [...objects(def.rolePermissions), ...objects(def.permissions)];
+  const nested = (part, field) => objects(part.resourceActions).flatMap(ra => list(ra[field]));
   const source = (Array.isArray(data) ? data[0] : data) || {};
   const isWindows365File = /cloudpc/i.test(source['@odata.context'] || '');
 
   const found = asList(data).filter(def => def && typeof def.displayName === 'string').map(def => {
+    cut = def.rolePermissions == null && def.permissions == null;
     const denied = new Set(parts(def).flatMap(p => nested(p, 'notAllowedResourceActions')).map(String));
     const ids = cleanActionIds(parts(def)
       .flatMap(p => [...list(p.actions), ...list(p.allowedResourceActions), ...nested(p, 'allowedResourceActions')])
@@ -217,7 +253,7 @@ function readRoleDefinitions(data) {
       name: oneLine(def.displayName),
       description: typeof def.description === 'string' ? def.description : '',
       builtIn: !!(def.isBuiltIn || def.isBuiltInRoleDefinition),
-      ids,
+      ids, cut,
     };
   });
 
@@ -319,40 +355,40 @@ function linkedRole(role, def) {
 }
 
 function importRoleDefinitions(defs) {
-  const undo = snapshotState();
+  const whole = defs.filter(def => !def.cut);
+  if (!whole.length) return;
   const count = { add: 0, refresh: 0, link: 0 };
-  let firstId = null;
-  defs.forEach(def => {
-    const { action, role: existing } = importPlan(def);
-    let role;
-    if (existing) {
-      role = action === 'refresh' ? refreshedRole(existing, def) : linkedRole(existing, def);
-      roles[roles.indexOf(existing)] = role;
-    } else {
-      const folder = ensureGroup(IMPORT_FOLDER);
-      folder.collapsed = false;
-      role = makeRole({
-        service: def.service,
-        name: def.name,
-        groupId: folder.id,
-        description: def.description,
-        permissions: new Set(listedKeys(def.actions)),
-        unlisted: unlistedIds(def.actions),
-        // Microsoft's own roles can't be changed, so a copy of one is a new role
-        live: def.builtIn || !def.id ? null : liveFrom(def),
-        // A role that already exists in a tenant predates whatever Microsoft has added since
-        reviewed: serviceById(def.service).baseline,
-      });
-      roles.push(role);
-    }
-    count[action]++;
-    firstId = firstId || role.id;
+  recogniseUnlisted();   // so that both sides of each comparison are known by the same names
+  const undo = undoable(() => {
+    let firstId = null;
+    whole.forEach(def => {
+      const { action, role: existing } = importPlan(def);
+      let role;
+      if (existing) {
+        role = action === 'refresh' ? refreshedRole(existing, def) : linkedRole(existing, def);
+        roles[roles.indexOf(existing)] = role;
+      } else {
+        const folder = ensureGroup(IMPORT_FOLDER);
+        folder.collapsed = false;
+        role = makeRole({
+          service: def.service,
+          name: def.name,
+          groupId: folder.id,
+          description: def.description,
+          permissions: new Set(listedKeys(def.actions)),
+          unlisted: unlistedIds(def.actions),
+          // Microsoft's own roles can't be changed, so a copy of one is a new role
+          live: def.builtIn || !def.id ? null : liveFrom(def),
+          // A role that already exists in a tenant predates whatever Microsoft has added since
+          reviewed: serviceById(def.service).baseline,
+        });
+        roles.push(role);
+      }
+      count[action]++;
+      firstId = firstId || role.id;
+    });
+    activeRoleId = firstId || activeRoleId;
   });
-  activeRoleId = firstId || activeRoleId;
-  searchQuery = ''; filterMode = 'all';
-  saveState();
-  render();
-  revealActiveRole();
   const done = [
     [count.add,     'imported'],
     [count.refresh, 'brought up to date'],
@@ -364,9 +400,11 @@ function importRoleDefinitions(defs) {
 // ── What to send ──────────────────────────────────────────────────────────────
 function roleTitle(role) { return oneLine(role.name) || role.live?.name || 'Unnamed role'; }
 
-// Everything needed to create or update one role
-function rolePlan(role, { asNew = false } = {}) {
+// Everything needed to create or update one role. With `asNew` a role that is linked to a live one
+// is created all the same, under another `name` if there is one.
+function rolePlan(role, { asNew = false, name = '' } = {}) {
   const update  = !!role.live && !asNew;
+  const title   = (asNew && oneLine(name)) || roleTitle(role);
   const api     = ROLE_API[role.service];
   const ids     = [], missing = [], unknown = [];
   let guessed   = false;
@@ -386,10 +424,9 @@ function rolePlan(role, { asNew = false } = {}) {
   const define = (name, description, allowed) => ({
     ...api.type, displayName: name, description, rolePermissions: api.allow(allowed),
   });
-  const body = define(roleTitle(role), role.description.trim(), ids);
+  const body = define(title, role.description.trim(), ids);
   return {
-    role, update, missing, unknown, guessed,
-    title: roleTitle(role),
+    role, update, missing, unknown, guessed, title,
     path: api.path,
     count: ids.length,
     // Only what is really sent: a change that has to be left out must not be reported as made
@@ -508,12 +545,15 @@ function Get-Allowed($Role) {
         Where-Object { $_ -and $_ -notin $denied } | Sort-Object -Unique
 }
 
+# Spaces and line breaks don't count when comparing text: the app tidies them, Intune keeps them
+function Get-Text($Text) { ("$Text" -replace '\s+', ' ').Trim() }
+
 # How two roles differ, one line for each difference
 function Compare-Role($Before, $After) {
     $old = @(Get-Allowed $Before)
     $new = @(Get-Allowed $After)
-    if ("$($Before.displayName)" -ne "$($After.displayName)") { "* Name: $($After.displayName)" }
-    if (("$($Before.description)" -replace '\s+', ' ').Trim() -ne ("$($After.description)" -replace '\s+', ' ').Trim()) { '* Description' }
+    if ((Get-Text $Before.displayName) -ne (Get-Text $After.displayName)) { "* Name: $($After.displayName)" }
+    if ((Get-Text $Before.description) -ne (Get-Text $After.description)) { '* Description' }
     $new | Where-Object { $_ -notin $old } | ForEach-Object { "+ $_" }
     $old | Where-Object { $_ -notin $new } | ForEach-Object { "- $_" }
 }
@@ -566,14 +606,23 @@ function Wait-Approval($RequestId) {
     Write-Host '  This window waits for that. You can also close it, run the script again once the request is'
     Write-Host '  approved, and enter the request ID.'
     $uri = 'beta/deviceManagement/operationApprovalRequests?$filter=requestId eq ''{0}''' -f $RequestId
+    $missed = 0
     while ($true) {
         Start-Sleep -Seconds 15
-        try { $requests = @((Read-Graph $uri).value) } catch {
-            Write-Host "  The request can't be looked up from here: $($_.Exception.Message)"
+        $problem = ''
+        try {
+            $requests = @((Read-Graph $uri).value | Where-Object { $_ })
+            if ($requests.Count -gt 1) { $requests = @($requests | Where-Object { $RequestId -in $_.id, $_.requestId }) }
+        } catch { $problem = $_.Exception.Message }
+        # A request can take a moment to show up. If it still hasn't after a minute, it won't.
+        if (-not $problem -and -not $requests -and ++$missed -ge 4) { $problem = 'this account can''t see it.' }
+        if ($problem) {
+            Write-Host "  The request can't be looked up from here: $problem"
             Read-Host '  Press Enter once it has been approved' | Out-Null
             return
         }
-        if ($requests.Count -gt 1) { $requests = @($requests | Where-Object { $RequestId -in $_.id, $_.requestId }) }
+        if (-not $requests) { continue }
+        $missed = 0
         $state = "$($requests[0].status)"
         if ($state -eq 'approved') { Write-Host '  Approved.'; return }
         if ($state -in 'rejected', 'cancelled', 'expired', 'completed') { throw "The approval request is $state." }
@@ -609,8 +658,8 @@ function Update-Role($Role) {
 }
 
 function New-Role($Role) {
-    if (Get-AllRoles $Role.Path | Where-Object { $_.displayName -eq $Role.Name }) {
-        Write-Warning "$($Role.Name): a role with this name already exists, so nothing was created. To change it, import it into the app first."
+    if (Get-AllRoles $Role.Path | Where-Object { (Get-Text $_.displayName) -eq (Get-Text $Role.Name) }) {
+        Write-Warning "$($Role.Name): a role with this name already exists in this tenant, so nothing was created. To change that role, import it into the app. To have another one beside it, give this one a different name."
         return
     }
     $created = Send-Change POST $Role.Path $Role.Body
@@ -661,7 +710,7 @@ const HOW_TO_GET_IDS = `
     <pre class="code"><code>${GRAPH_BASE}/resourceOperations</code></pre>
     <p><strong>In PowerShell:</strong></p>
     <pre class="code"><code>Connect-MgGraph -Scopes "DeviceManagementRBAC.Read.All"
-Invoke-MgGraphRequest -Method GET -Uri "${GRAPH_BASE}/resourceOperations" -OutputType Json | Set-Content resourceOperations.json</code></pre>
+Invoke-MgGraphRequest -Method GET -Uri "${GRAPH_BASE}/resourceOperations" -OutputType Json | Set-Content resourceOperations.json -Encoding UTF8</code></pre>
     <p>To bring in the roles that already exist in your tenant, do the same with this address:</p>
     <pre class="code"><code>${GRAPH_ROOT}${ROLE_API.intune.path}</code></pre>
     <p>Windows 365 roles have an address of their own, and need no permission IDs:</p>
@@ -704,6 +753,8 @@ function openIntuneExportDialog(role) {
   let format = 'powershell';
   let everyRole = false;
   let asNew = false;
+  let newName = roleTitle(role);
+  let text = '';
   const dialog = openDialog({
     eyebrow: role.live ? 'Update in Intune' : 'Create in Intune',
     title: role.name || 'Unnamed role',
@@ -716,17 +767,15 @@ function openIntuneExportDialog(role) {
   const canSend = r => r.service !== 'intune' || r.live || graphIdCount() > 0;
   const sendable = roles.filter(canSend);
 
+  const some = (list, name) => `${escHtml(list.slice(0, 6).map(name).join('; '))}${list.length > 6 ? ` and ${list.length - 6} more` : ''}`;
+  const makePlans = () => (everyRole ? sendable.map(r => rolePlan(r)) : [rolePlan(role, { asNew, name: newName })]);
+
+  // The settings, and under them what they come to
   function draw() {
-    const plans   = everyRole ? sendable.map(r => rolePlan(r)) : [rolePlan(role, { asNew })];
-    const todo    = plans.filter(hasWork);
-    const text    = !todo.length ? '' : format === 'powershell' ? buildPowerShell(plans) : buildGraphJson(plans);
+    const plans   = makePlans();
     const plan    = plans[0];
-    const updates = todo.filter(p => p.update).length;
     const missing = plans.flatMap(p => p.missing);
     const unknown = plans.reduce((n, p) => n + p.unknown.length, 0);
-    const empty   = todo.filter(p => !p.count).length;
-    const guessed = todo.some(p => p.guessed);
-    const some    = (list, name) => `${escHtml(list.slice(0, 6).map(name).join('; '))}${list.length > 6 ? ` and ${list.length - 6} more` : ''}`;
     const since   = role.live && (role.live.readAt ? `since it was imported on ${escHtml(formatDate(role.live.readAt))}` : 'since it was imported');
 
     root.innerHTML = `
@@ -745,10 +794,52 @@ function openIntuneExportDialog(role) {
         ${sendable.length > 1 ? `<label class="switch"><input type="checkbox" id="intune-all" ${everyRole ? 'checked' : ''}/><span class="switch-track"></span><span>All ${sendable.length} roles</span></label>` : ''}
         ${role.live && !everyRole ? `<label class="switch" title="Leave the live role alone and make another one"><input type="checkbox" id="intune-as-new" ${asNew ? 'checked' : ''}/><span class="switch-track"></span><span>As a new role</span></label>` : ''}
         <div class="intune-actions">
-          <button class="btn btn-secondary btn-sm" id="intune-copy" ${text ? '' : 'disabled'}>${icon(ICON.copy, 14)} Copy</button>
-          <button class="btn btn-primary btn-sm" id="intune-download" ${text ? '' : 'disabled'}>${icon(ICON.download, 14)} Save file</button>
+          <button class="btn btn-secondary btn-sm" id="intune-copy">${icon(ICON.copy, 14)} Copy</button>
+          <button class="btn btn-primary btn-sm" id="intune-download">${icon(ICON.download, 14)} Save file</button>
         </div>
       </div>
+      ${role.live && asNew && !everyRole ? `
+        <div class="new-name">
+          <label for="intune-new-name">Name of the new role</label>
+          <input class="assign-desc" type="text" id="intune-new-name" maxlength="100" value="${escAttr(newName)}" aria-describedby="intune-name-taken" autocomplete="off" spellcheck="false"/>
+          <p class="dialog-note" id="intune-name-taken">"${escHtml(role.live.name)}" is taken in the tenant this role came from, so nothing would be created there. Change the name, unless this is for another tenant.</p>
+        </div>` : ''}
+      <div id="intune-output"></div>`;
+
+    root.querySelectorAll('[data-format]').forEach(btn => btn.addEventListener('click', () => { format = btn.dataset.format; redraw(root, draw); }));
+    root.querySelector('#intune-all')?.addEventListener('change', e => { everyRole = e.target.checked; redraw(root, draw); });
+    root.querySelector('#intune-as-new')?.addEventListener('change', e => { asNew = e.target.checked; redraw(root, draw); });
+    root.querySelector('#intune-new-name')?.addEventListener('input', e => { newName = e.target.value; drawOutput(); });
+    root.querySelector('#intune-copy').addEventListener('click', async () => {
+      const ok = await copyText(text);
+      showToast(ok ? 'Copied.' : "Couldn't copy. Select the text and copy it yourself.", ok ? 'success' : 'error');
+    });
+    root.querySelector('#intune-download').addEventListener('click', () => {
+      const name = makePlans()[0].title;
+      const base = everyRole ? 'Intune-roles' : `Intune-role-${name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'role'}`;
+      // Windows PowerShell 5.1 needs the byte-order mark to read non-ASCII role names correctly
+      if (format === 'powershell') downloadFile(`${base}.ps1`, '\ufeff' + text, 'text/plain');
+      else downloadFile(`${base}.json`, text);
+      showToast('File saved.', 'success');
+    });
+
+    drawOutput();
+  }
+
+  function drawOutput() {
+    const plans   = makePlans();
+    const todo    = plans.filter(hasWork);
+    text = !todo.length ? '' : format === 'powershell' ? buildPowerShell(plans) : buildGraphJson(plans);
+    root.querySelector('#intune-copy').disabled = root.querySelector('#intune-download').disabled = !text;
+    const taken = root.querySelector('#intune-name-taken');
+    if (taken) taken.hidden = sameName(plans[0].title) !== sameName(role.live.name);
+
+    const updates = todo.filter(p => p.update).length;
+    const missing = plans.flatMap(p => p.missing);
+    const unknown = plans.reduce((n, p) => n + p.unknown.length, 0);
+    const empty   = todo.filter(p => !p.count).length;
+    const guessed = todo.some(p => p.guessed);
+    root.querySelector('#intune-output').innerHTML = `
       ${everyRole ? `<p class="dialog-note intune-tally">${[
         todo.length - updates && `${plural(todo.length - updates, 'role', 'roles')} to create`,
         updates && `${plural(updates, 'role', 'roles')} to update`,
@@ -769,21 +860,6 @@ function openIntuneExportDialog(role) {
           : 'Run it in PowerShell with an account allowed to manage Intune roles. It creates the role definition; assignments are made in the admin center.'}${
         format === 'powershell' ? ' If role changes need approval in your tenant, it asks for a reason and waits for the approval.' : ''}</p>` : ''}
       ${guessed ? `<p class="dialog-note">Some of these Windows 365 permission IDs follow Microsoft's naming pattern but haven't been confirmed against a tenant. If Intune rejects one, import your tenant's Windows 365 roles: the app then uses the exact IDs.</p>` : ''}`;
-
-    root.querySelectorAll('[data-format]').forEach(btn => btn.addEventListener('click', () => { format = btn.dataset.format; redraw(root, draw); }));
-    root.querySelector('#intune-all')?.addEventListener('change', e => { everyRole = e.target.checked; redraw(root, draw); });
-    root.querySelector('#intune-as-new')?.addEventListener('change', e => { asNew = e.target.checked; redraw(root, draw); });
-    root.querySelector('#intune-copy').addEventListener('click', async () => {
-      const ok = await copyText(text);
-      showToast(ok ? 'Copied.' : "Couldn't copy. Select the text and copy it yourself.", ok ? 'success' : 'error');
-    });
-    root.querySelector('#intune-download').addEventListener('click', () => {
-      const base = everyRole ? 'Intune-roles' : `Intune-role-${(role.name || 'role').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'role'}`;
-      // Windows PowerShell 5.1 needs the byte-order mark to read non-ASCII role names correctly
-      if (format === 'powershell') downloadFile(`${base}.ps1`, '\ufeff' + text, 'text/plain');
-      else downloadFile(`${base}.json`, text);
-      showToast('File saved.', 'success');
-    });
   }
 
   draw();

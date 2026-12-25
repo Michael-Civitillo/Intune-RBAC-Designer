@@ -17,8 +17,25 @@ function detectImport(data) {
 
   const list = asList(data);
   if (list.length && list.every(x => x && typeof x.actionName === 'string' && ('resourceName' in x || 'resource' in x))) return 'resourceOperations';
-  if (list.length && list.some(x => x && typeof x.displayName === 'string' && (Array.isArray(x.rolePermissions) || Array.isArray(x.permissions)))) return 'roleDefinitions';
+  if (list.length && list.some(x => x && typeof x.displayName === 'string' && ('rolePermissions' in x || 'permissions' in x))) return 'roleDefinitions';
+  // What PowerShell writes for things it didn't go into (see readRoleDefinitions)
+  if (list.some(x => typeof x === 'string' && /^(@\{|System\.)/.test(x))) return 'cut';
   return 'unknown';
+}
+
+const CUT_SHORT = `<strong>This file was cut short,</strong> so the permissions in it can't be read and nothing was imported.
+  It happens when PowerShell's ConvertTo-Json isn't told how deep to go. Export the file again with one of the commands below, or add <em>-Depth 10</em>.`;
+
+// The text of a file. Usually that is UTF-8, but Windows PowerShell writes UTF-16 with ">" and, with
+// a plain Set-Content, the PC's own code page. Which one it was can't be told from the file, so it is
+// read as Western European and `guessed` says that the names need a look.
+async function readTextFile(file) {
+  const bytes  = new Uint8Array(await file.arrayBuffer());
+  const decode = (encoding, options) => new TextDecoder(encoding, options).decode(bytes);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: decode('utf-16le'), guessed: false };
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: decode('utf-16be'), guessed: false };
+  try { return { text: decode('utf-8', { fatal: true }), guessed: false }; }
+  catch { return { text: decode('windows-1252'), guessed: true }; }
 }
 
 function parseJson(text) {
@@ -55,39 +72,54 @@ function readBackup(data) {
   };
 }
 
-// Puts the app back exactly as it was before a restore or import
-function snapshotState() {
-  const saved = { groups: groups.map(g => ({ ...g })), roles: roles.slice(), active: activeRoleId };
-  return () => {
-    groups = saved.groups;
-    roles  = saved.roles;
-    activeRoleId = saved.active;
-    saveState();
-    render();
-  };
-}
-
-function restoreBackup(backup, mode) {
-  const undo = snapshotState();
-  if (mode === 'replace') {
-    groups = backup.groups;
-    roles  = backup.roles;
-  } else {
-    // Add alongside what is here: folders are matched by name, roles always arrive as new ones.
-    // Only one role can stand for a live role in Intune, and the one already here keeps doing so.
-    const folderFor = new Map(backup.groups.map(g => [g.id, ensureGroup(g.name).id]));
-    const linked    = new Set(roles.filter(r => r.live).map(r => r.live.id));
-    backup.roles.forEach(r => {
-      const live = r.live && !linked.has(r.live.id) ? r.live : null;
-      if (live) linked.add(live.id);
-      roles.push({ ...r, id: uid(), groupId: folderFor.get(r.groupId) || null, live });
-    });
-  }
-  activeRoleId = (mode === 'replace' ? roles[0] : roles[roles.length - backup.roles.length])?.id || activeRoleId;
+// Makes a change to many roles at once, and returns a function that takes it back. That undoes
+// what the change did and nothing else: whatever was made or edited since then stays.
+function undoable(change) {
+  const before = { roles: roles.slice(), groups: groups.slice(), active: activeRoleId };
+  change();
+  const after = { roles: roles.slice(), groups: groups.slice(), active: activeRoleId };
   searchQuery = ''; filterMode = 'all';
   saveState();
   render();
   revealActiveRole();
+
+  return () => {
+    // `now` without what the change brought in, and with what it took out back in its old place
+    const takeBack = (now, was, became, wanted = () => false) => {
+      const kept = now.filter(x => was.includes(x) || !became.includes(x) || wanted(x));
+      const back = was.filter(x => kept.includes(x) || !became.includes(x));
+      return [...back, ...kept.filter(x => !back.includes(x))];
+    };
+    roles  = takeBack(roles, before.roles, after.roles);
+    // A folder that came with the change stays if something has been put in it since
+    groups = takeBack(groups, before.groups, after.groups, g => roles.some(r => r.groupId === g.id));
+    roles.forEach(r => { if (!groups.some(g => g.id === r.groupId)) r.groupId = null; });
+    // Back to the role that was open, unless another has been opened since
+    if (activeRoleId === after.active || !getActiveRole()) activeRoleId = (roles.find(r => r.id === before.active) || roles[0])?.id || null;
+    saveState();
+    render();
+    revealActiveRole();
+  };
+}
+
+function restoreBackup(backup, mode) {
+  const undo = undoable(() => {
+    if (mode === 'replace') {
+      groups = backup.groups;
+      roles  = backup.roles;
+    } else {
+      // Add alongside what is here: folders are matched by name, roles always arrive as new ones.
+      // Only one role can stand for a live role in Intune, and the one already here keeps doing so.
+      const folderFor = new Map(backup.groups.map(g => [g.id, ensureGroup(g.name).id]));
+      const linked    = new Set(roles.filter(r => r.live).map(r => r.live.id));
+      backup.roles.forEach(r => {
+        const live = r.live && !linked.has(r.live.id) ? r.live : null;
+        if (live) linked.add(live.id);
+        roles.push({ ...r, id: uid(), groupId: folderFor.get(r.groupId) || null, live });
+      });
+    }
+    activeRoleId = (mode === 'replace' ? roles[0] : roles[roles.length - backup.roles.length])?.id || activeRoleId;
+  });
   showToast(mode === 'replace'
     ? `Restored ${plural(backup.roles.length, 'role', 'roles')} from the backup.`
     : `Added ${plural(backup.roles.length, 'role', 'roles')} from the backup.`, 'success', { label: 'Undo', onClick: undo });
@@ -198,8 +230,10 @@ function openDataDialog() {
   }
 
   function offerRoleDefinitions(data) {
-    const defs = readRoleDefinitions(data);
-    if (!defs.length) { say('No roles were found in that file.', 'error'); return; }
+    const all  = readRoleDefinitions(data);
+    const defs = all.filter(d => !d.cut);
+    if (!all.length) { say('No roles were found in that file.', 'error'); return; }
+    if (!defs.length) { say(CUT_SHORT, 'error'); return; }
     if (!graphIdCount() && defs.some(d => d.service === 'intune')) {
       say("<strong>These are roles exported from Intune.</strong> To read them the app first needs Intune's permission IDs. Load those (see below), then choose this file again.", 'warn');
       return;
@@ -219,6 +253,7 @@ function openDataDialog() {
     const known = plans.some(p => p.action !== 'add');
     say(`<strong>${plural(defs.length, 'role', 'roles')} found.</strong> Tick the ones to import.
       ${known ? 'Roles you already have are brought up to date: what changed in Intune comes in, and your own changes are kept.' : ''}
+      ${all.length > defs.length ? `<strong>${plural(all.length - defs.length, 'more role was', 'more roles were')} left out,</strong> because the file doesn't have ${all.length - defs.length === 1 ? 'its' : 'their'} permissions in full.` : ''}
       <ul class="import-list">
         ${defs.map((d, i) => `<li><label>
           <input type="checkbox" data-index="${i}" ${d.builtIn ? '' : 'checked'}/>
@@ -252,6 +287,13 @@ function openDataDialog() {
   }
 
   // Reads what was chosen, dropped or pasted, and offers what can be done with it
+  async function takeFile(file) {
+    const { text, guessed } = await readTextFile(file);
+    if (!open) return;
+    take(text, file.name);
+    if (guessed) result.insertAdjacentHTML('beforeend', `<div class="data-message warn">This file isn't in UTF-8, so accented letters had to be guessed. If a name looks wrong, export the file again with <em>-Encoding UTF8</em>.</div>`);
+  }
+
   function take(text, source) {
     let data;
     try { data = parseJson(text); }
@@ -262,6 +304,7 @@ function openDataDialog() {
       if (kind === 'backup') offerBackup(readBackup(data));
       else if (kind === 'resourceOperations') takeIds(data, source);
       else if (kind === 'roleDefinitions') offerRoleDefinitions(data);
+      else if (kind === 'cut') say(CUT_SHORT, 'error');
       else say("The file is valid JSON, but it isn't a backup from this app, a list of Intune roles, or Intune's permission IDs.", 'error');
     } catch (err) {
       // Whatever is wrong with the file, say so rather than leaving the dialog blank
@@ -273,7 +316,7 @@ function openDataDialog() {
   dialog.body.querySelector('#data-backup').addEventListener('click', saveBackupFile);
   dialog.body.querySelector('#data-choose').addEventListener('click', async () => {
     const file = await pickFile();
-    if (file && open) take(file.text, file.name);
+    if (file) await takeFile(file);
   });
   dialog.body.querySelector('#data-paste-toggle').addEventListener('click', () => {
     showPaste(dialog.body.querySelector('#data-paste').hidden);
@@ -297,9 +340,7 @@ function openDataDialog() {
     e.preventDefault();
     dialog.box.classList.remove('is-dragover');
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!file) return;
-    const text = await file.text();
-    if (open) take(text, file.name);
+    if (file) await takeFile(file);
   };
 
   drawGraphStatus();

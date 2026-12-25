@@ -3,16 +3,21 @@
 // what each admin group ends up with, and what has changed in roles that are live in Intune.
 // A summary closes the book.
 
+// An emoji is stored as two halves. Text that was once cut in the middle of one has half of it left,
+// and that is enough to make a file that Excel can't open.
+function wholeText(value) { return typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value; }
+
 // Excel sheet names: 31 characters at most, none of : \ / ? * [ ], no apostrophe at either
 // end, not "History" (Excel reserves it), and no two alike
 function uniqueSheetName(name, taken) {
   const trimQuotes = text => text.replace(/^['\s]+|['\s]+$/g, '');
-  let base = trimQuotes(trimQuotes((name || 'Unnamed Role').replace(/[:\\\/\?\*\[\]]/g, '')).substring(0, 31)) || 'Role';
+  const cut = (text, length) => text.slice(0, length).replace(/[\ud800-\udbff]$/, '');   // no half emoji
+  let base = trimQuotes(cut(trimQuotes(wholeText(name || 'Unnamed Role').replace(/[:\\\/\?\*\[\]]/g, '')), 31)) || 'Role';
   if (base.toLowerCase() === 'history') base = 'History role';
   let candidate = base;
   for (let n = 2; taken.has(candidate.toLowerCase()); n++) {
     const suffix = ` (${n})`;
-    candidate = base.substring(0, 31 - suffix.length) + suffix;
+    candidate = cut(base, 31 - suffix.length) + suffix;
   }
   taken.add(candidate.toLowerCase());
   return candidate;
@@ -38,7 +43,7 @@ function exportToExcel(roles) {
 // name a style for a whole row (see EXCEL_STYLES); columns listed in `wrap` wrap long text,
 // and those in `center` are centred.
 function addTableSheet(wb, sheetName, header, rows, { widths, wrap = [], center = [], styleRow = () => null }) {
-  const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+  const ws = XLSX.utils.aoa_to_sheet([header, ...rows].map(row => row.map(wholeText)));
   ws['!cols'] = widths.map(wch => ({ wch }));
   if (rows.length) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: header.length - 1 } }) };
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -67,6 +72,7 @@ function buildWorkbook(roles) {
       const selected = role.permissions.has(key);
       return [catLabel(cat.category), perm.action, perm.description, selected ? 'Yes' : '', selected ? (role.notes[key] || '') : ''];
     }));
+    role.unlisted.forEach(id => rows.push([UNLISTED_CATEGORY, unlistedName(id), 'Came with the role from Intune.', 'Yes', '']));
     addTableSheet(wb, uniqueSheetName(role.name, taken), ['Category', 'Action', 'Description', 'Selected', 'Notes'], rows, {
       widths: [40, 38, 80, 10, 50],
       wrap: [1, 2, 4],
@@ -109,21 +115,22 @@ function buildWorkbook(roles) {
     });
   }
 
-  // Which kind of role each one is only needs saying when there is more than one kind
-  const twoKinds = roles.some(r => r.service !== roles[0].service);
-  const kind = role => (twoKinds ? [serviceOf(role).name] : []);
-  const at   = twoKinds ? 1 : 0;
-  addTableSheet(wb, 'Summary',
-    ['Role Name', ...(twoKinds ? ['Kind'] : []), 'Total Permissions Selected', 'Categories With Permissions', 'High Impact Permissions', 'Things To Check', 'Planned Assignments', 'Folder', 'Description'],
-    roles.map(role => [
-      role.name || 'Unnamed', ...kind(role), role.permissions.size, categoriesUsed(role).length,
-      highImpactKeys(role).length, runChecks(role, roles).length, role.assignments.length,
-      groups.find(g => g.id === role.groupId)?.name || '', role.description || '',
-    ]), {
-      widths: [35, ...(twoKinds ? [14] : []), 28, 28, 24, 16, 20, 24, 60],
-      wrap: [7 + at],
-      center: [1, 2, 3, 4, 5].map(c => c + at),
-    });
+  // Two of the columns only appear when there is something to say in them
+  const summary = [
+    { title: 'Role Name', width: 35, value: role => role.name || 'Unnamed' },
+    { title: 'Kind', width: 14, value: role => serviceOf(role).name, skip: roles.every(r => r.service === roles[0].service) },
+    { title: 'Total Permissions Selected', width: 28, center: true, value: role => role.permissions.size },
+    { title: "Permissions Not In This App's List", width: 34, center: true, value: role => role.unlisted.length, skip: !unlistedIn(roles).length },
+    { title: 'Categories With Permissions', width: 28, center: true, value: role => categoriesUsed(role).length },
+    { title: 'High Impact Permissions', width: 24, center: true, value: role => highImpactKeys(role).length },
+    { title: 'Things To Check', width: 16, center: true, value: role => runChecks(role, roles).length },
+    { title: 'Planned Assignments', width: 20, center: true, value: role => role.assignments.length },
+    { title: 'Folder', width: 24, value: role => groups.find(g => g.id === role.groupId)?.name || '' },
+    { title: 'Description', width: 60, wrap: true, value: role => role.description || '' },
+  ].filter(column => !column.skip);
+  const which = flag => summary.flatMap((column, i) => (column[flag] ? [i] : []));
+  addTableSheet(wb, 'Summary', summary.map(c => c.title), roles.map(role => summary.map(c => c.value(role))),
+    { widths: summary.map(c => c.width), wrap: which('wrap'), center: which('center') });
 
   return wb;
 }
@@ -131,13 +138,25 @@ function buildWorkbook(roles) {
 // One row for each admin group, category and scope tag: what was planned there, and what Intune's
 // merging adds to it (see access.js)
 function groupAccessRows(roles) {
-  return analyseGroups(roles).flatMap(({ group, tags, cells, extras }) => ALL_CATEGORIES.flatMap(cat => tags.map(tag => {
-    const planned = cat.permissions.map(p => p.action).filter(action => cells.get(permKey(cat.category, action))?.get(tag.key));
-    if (!planned.length) return null;
-    const extra = extras.find(e => e.category === cat.category && e.tag === tag.key);
-    const from  = group.grants.filter(g => cat.permissions.some(p => g.role.permissions.has(permKey(cat.category, p.action)))).map(g => g.role.name || 'Unnamed');
-    return [group.name, cat.category, tag.key === EVERYWHERE ? 'None (everything)' : tag.name, planned.join(', '), extra ? extra.gained.join(', ') : '', [...new Set(from)].join(', ')];
-  }).filter(Boolean)));
+  return analyseGroups(roles).flatMap(({ group, tags, cells }) => {
+    const held = group.grants.map(g => g.role);
+    const listed = ALL_CATEGORIES.map(cat => ({
+      category: cat.category,
+      items: cat.permissions.map(p => ({ name: p.action, cell: cells.get(permKey(cat.category, p.action)) })),
+      from: held.filter(r => cat.permissions.some(p => r.permissions.has(permKey(cat.category, p.action)))),
+    }));
+    const unlisted = {
+      category: UNLISTED_CATEGORY,
+      items: unlistedIn(held).map(id => ({ name: unlistedName(id), cell: cells.get(permKey('', id)) })),
+      from: held.filter(r => r.unlisted.length),
+    };
+    return [...listed, unlisted].flatMap(({ category, items, from }) => tags.flatMap(tag => {
+      const names = given => items.filter(i => i.cell?.get(tag.key) === given).map(i => i.name).join(', ');
+      if (!names(true) && !names(false)) return [];
+      return [[group.name, category, tag.key === EVERYWHERE ? 'None (everything)' : tag.name, names(true), names(false),
+        [...new Set(from.map(r => r.name || 'Unnamed'))].join(', ')]];
+    }));
+  });
 }
 
 // ── Formatting ────────────────────────────────────────────────────────────────

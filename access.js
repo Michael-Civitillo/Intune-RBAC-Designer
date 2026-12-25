@@ -34,7 +34,9 @@ function adminGroups(allRoles) {
 
 // Adds up a list of grants. Returns:
 //   tags    [{ key, name }], EVERYWHERE last
-//   cells   permKey -> Map(tag key -> true if a role gives it there, false if only merging does)
+//   cells   permKey -> Map(tag key -> true if a role gives it there, false if only merging does).
+//           A permission the app doesn't list has the key permKey('', its ID), and is only there
+//           as it was assigned: what merging does to it can't be told.
 //   extras  what merging adds: [{ tag, category, planned: [action], gained: [action], limits: [role], from: [role] }]
 //   mixed   whether some of the Intune assignments have scope tags and others have none
 function combineGrants(grants) {
@@ -59,6 +61,11 @@ function combineGrants(grants) {
       if (!giver) { giver = { role, assignment, tags, keys: [] }; list.push(giver); }
       giver.keys.push(key);
     });
+    (role.unlisted || []).forEach(id => {
+      const key = permKey('', id);
+      if (!cells.has(key)) cells.set(key, new Map());
+      reach.forEach(tag => cells.get(key).set(tag, true));
+    });
   });
 
   const extras = [];
@@ -77,8 +84,12 @@ function combineGrants(grants) {
       });
     });
   });
-  // Only now, so that what merging adds under one tag isn't taken for a grant under the next
-  extras.forEach(e => e.gained.forEach(action => cells.get(permKey(e.category, action)).set(e.tag, false)));
+  // Only now, so that what merging adds under one tag isn't taken for a grant under the next. What
+  // it adds to an assignment without scope tags reaches everything, just as that assignment does.
+  extras.forEach(e => e.gained.forEach(action => {
+    const cell = cells.get(permKey(e.category, action));
+    (e.tag === EVERYWHERE ? allTags : [e.tag]).forEach(tag => { if (!cell.has(tag)) cell.set(tag, false); });
+  }));
 
   const intune = grants.filter(g => g.role.service === 'intune');
   return {
@@ -161,6 +172,10 @@ function openAccessDialog(groupKey = null) {
       rows: cat.permissions.map(p => ({ action: p.action, cell: cells.get(permKey(cat.category, p.action)) }))
         .filter(r => r.cell && (!accessExtrasOnly || [...r.cell.values()].includes(false))),
     })).filter(s => s.rows.length);
+    const unlisted = unlistedIn(grants.map(g => g.role));
+    if (unlisted.length && !accessExtrasOnly) {
+      sections.push({ category: UNLISTED_CATEGORY, rows: unlisted.map(id => ({ action: unlistedName(id), cell: cells.get(permKey('', id)) })) });
+    }
 
     root.innerHTML = `
       <div class="compare-pick" role="group" aria-label="Admin groups">
@@ -225,6 +240,7 @@ function openAccessDialog(groupKey = null) {
               </tr>`).join('')}`).join('')}
           </tbody>
         </table></div>`}
+        ${unlisted.length ? '<p class="dialog-note">Permissions this app doesn\'t list are shown as assigned. It can\'t tell what Intune\'s merging does to them.</p>' : ''}
         ${grants.some(g => g.role.service === 'windows365') ? '<p class="dialog-note">Windows 365 permissions are shown as assigned. Microsoft doesn\'t document how they combine.</p>' : ''}
         <p class="dialog-note">Worked out from Microsoft's documentation and the assignments planned here. It doesn't know about assignments that are only in Intune.</p>
       </section>`}`;

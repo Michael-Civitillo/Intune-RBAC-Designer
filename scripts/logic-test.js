@@ -6,11 +6,8 @@
 const assert = require('assert');
 const { loadApp } = require('./load-app');
 
-let failures = 0;
-function test(name, fn) {
-  try { fn(); console.log(`ok    ${name}`); }
-  catch (err) { failures++; console.log(`FAIL  ${name}\n${String(err.stack || err).split('\n').slice(0, 12).join('\n')}`); }
-}
+const tests = [];
+function test(name, fn) { tests.push([name, fn]); }
 
 // ── A small tenant to import from ─────────────────────────────────────────────
 const ID = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -59,7 +56,53 @@ test('every permission named in the code exists', () => {
   assert.deepStrictEqual(missing, []);
 });
 
+test('what can wipe, reset or let go of a device asks first', () => {
+  const asked = loadApp().run(() => ['Wipe', 'Retire', 'Clean PC', 'Offboard', 'Reset passcode'].filter(a => !isDestructive('Remote tasks', a)));
+  assert.deepStrictEqual(asked, []);
+});
+
 // ── Saving and loading ────────────────────────────────────────────────────────
+test('a second window takes over what the first one saved', () => {
+  const app = loadApp({ saved: { intuneRbacRoles: { version: 4, groups: [], roles: [{ id: 'a', name: 'Shared', permissions: [] }] } } });
+  const saved = app.run(() => {
+    const other = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    other.roles.push({ id: 'b', name: 'Made in the other window', permissions: [] });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(other));
+    followOtherWindow();
+    roles[0].name = 'Renamed here';
+    saveState();
+    // Clearing the site's data elsewhere must not empty this window too
+    localStorage.removeItem(STORAGE_KEY);
+    followOtherWindow();
+    saveState();
+    return { active: getActiveRole().name, names: JSON.parse(localStorage.getItem(STORAGE_KEY)).roles.map(r => r.name) };
+  });
+  assert.deepStrictEqual(saved, { active: 'Renamed here', names: ['Renamed here', 'Made in the other window'] });
+});
+
+test('a save the browser refuses breaks nothing, and is known about', () => {
+  const app = loadApp();
+  const r = app.run(() => {
+    roles.push(makeRole({ id: 'a', name: 'A' })); saveState();
+    const real = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    roles[0].name = 'B'; saveState();
+    graphIds.ids['Mobile apps||Read'] = 'M_Read'; saveGraphIds();
+    const during = [...unsaved];
+    followOtherWindow();       // what is stored is older than what is here
+    const kept = [roles[0].name, graphIds.ids['Mobile apps||Read']];
+    localStorage.setItem = real;
+    saveState(); saveGraphIds();
+    return { during, kept, after: [...unsaved], stored: JSON.parse(localStorage.getItem(STORAGE_KEY)).roles[0].name };
+  });
+  assert.deepStrictEqual(r, { during: ['intuneRbacRoles', 'intuneRbacGraphIds'], kept: ['B', 'M_Read'], after: [], stored: 'B' });
+});
+
+test('saved permission IDs follow a permission that was renamed', () => {
+  const app = loadApp({ saved: { intuneRbacGraphIds: { ids: { 'Remote Help app||Unattended control': 'RH_Unattended', 'Mobile apps||Read': 'M Read; bad' }, others: {}, loadedAt: null } } });
+  assert.deepStrictEqual(app.run(() => graphIds.ids), { 'Remote Help app||Android unattended control': 'RH_Unattended' });
+});
+
 test('a save from an earlier version loads as Intune roles', () => {
   const app = loadApp({ saved: { intuneRbacRoles: { version: 3, groups: [], roles: [{ id: 'a', name: 'Old', permissions: ['Mobile apps||Read', 'Gone||Read'] }] } } });
   const role = first(app);
@@ -168,6 +211,97 @@ test('a permission that becomes known turns into an ordinary tick, not into a ch
   assert.strictEqual(role.changes, 0);
 });
 
+test('a permission removed while it was only an ID stays removed once the app learns what it is', () => {
+  const app = appWithIds();
+  const removal = () => app.run(() => ({ permissions: [...roles[0].permissions], changes: liveChanges(roles[0]).map(c => `${c.kind} ${c.text}`) }));
+  app.run(() => { delete graphIds.ids['Mobile apps||Delete']; });
+  const def = roleDef(1, 'Apps', [APPS('Read'), APPS('Delete')]);
+  importInto(app, def);
+  app.run(() => { roles[0].unlisted = []; });
+  app.run(id => { graphIds.ids['Mobile apps||Delete'] = id; recogniseUnlisted(); }, APPS('Delete'));
+  const expected = { permissions: ['Mobile apps||Read'], changes: ['remove Mobile apps – Delete'] };
+  assert.deepStrictEqual(removal(), expected);
+  importInto(app, def);
+  assert.deepStrictEqual(removal(), expected, 'importing the same role again must not put it back');
+  // The same if the app learns it from the import itself
+  const other = appWithIds();
+  other.run(() => { delete graphIds.ids['Mobile apps||Delete']; });
+  importInto(other, def);
+  other.run((id, def) => { roles[0].unlisted = []; graphIds.ids['Mobile apps||Delete'] = id; importRoleDefinitions(readRoleDefinitions({ value: [def] })); }, APPS('Delete'), def);
+  assert.deepStrictEqual(other.run(() => [...roles[0].permissions]), ['Mobile apps||Read']);
+});
+
+test('an export that was cut short is never taken for roles that lost their permissions', () => {
+  // What ConvertTo-Json really makes of one role with two permissions, by how deep it was told to go
+  const role = permissions => ({ id: ID(1), displayName: 'Apps', description: 'As in Intune', isBuiltIn: false, ...permissions });
+  const actions = [APPS('Read'), APPS('Create')], joined = actions.join(' ');
+  const cut = {
+    'depth 2, objects':  role({ rolePermissions: '', permissions: '' }),
+    'depth 2, tables':   role({ rolePermissions: 'System.Collections.Hashtable', permissions: 'System.Collections.Hashtable' }),
+    'depth 3, objects':  role({ rolePermissions: ['@{actions=System.Object[]; resourceActions=System.Object[]}'] }),
+    'depth 4, tables':   role({ rolePermissions: [{ actions: joined, resourceActions: 'System.Collections.Hashtable' }] }),
+    'depth 5, objects':  role({ rolePermissions: [{ actions, resourceActions: ['@{allowedResourceActions=System.Object[]; notAllowedResourceActions=System.Object[]}'] }] }),
+    'depth 6, objects':  role({ rolePermissions: [{ actions, resourceActions: [{ allowedResourceActions: joined, notAllowedResourceActions: '' }] }] }),
+    'no permissions asked for': role({}),
+  };
+  const app = appWithIds();
+  importInto(app, roleDef(1, 'Apps', actions));
+  Object.entries(cut).forEach(([how, def]) => {
+    const r = app.run(def => { const defs = readRoleDefinitions({ value: [def] }); importRoleDefinitions(defs); return { cut: defs[0].cut, permissions: roles[0].permissions.size }; }, def);
+    assert.deepStrictEqual(r, { cut: true, permissions: 2 }, how);
+  });
+  assert.deepStrictEqual(app.run((one, none) => [detectImport({ value: [one] }), detectImport({ value: ['@{id=1; displayName=Apps}'] }), detectImport({ value: [none] })], cut['depth 2, objects'], cut['no permissions asked for']),
+    ['roleDefinitions', 'cut', 'unknown']);
+  // A role that really has no permissions, and a list of one that some tool wrote without its brackets
+  const fine = app.run((none, one) => readRoleDefinitions({ value: [none, one] }).map(d => [d.cut, Object.keys(d.actions).length]),
+    role({ rolePermissions: [] }), role({ rolePermissions: { actions, resourceActions: { allowedResourceActions: actions, notAllowedResourceActions: null } } }));
+  assert.deepStrictEqual(fine, [[false, 0], [false, 2]]);
+});
+
+test('files are read in whichever encoding PowerShell wrote them', async () => {
+  const text = '[{"displayName":"Zo\u00eb \u2013 Helpdesk"}]';
+  const read = bytes => loadApp().raw(async bytes => JSON.stringify(await readTextFile(new Blob([new Uint8Array(bytes)]))), [...bytes]).then(JSON.parse);
+  const utf16 = Buffer.from(`\ufeff${text}`, 'utf16le');
+  assert.deepStrictEqual(await read(Buffer.from(text)), { text, guessed: false });
+  assert.deepStrictEqual(await read(Buffer.from(`\ufeff${text}`)), { text, guessed: false });
+  assert.deepStrictEqual(await read(utf16), { text, guessed: false });
+  assert.deepStrictEqual(await read(Buffer.from(utf16).swap16()), { text, guessed: false });
+  // Set-Content without -Encoding, in Windows PowerShell on a Western European PC
+  assert.deepStrictEqual(await read(Buffer.from([...text].map(c => (c === '\u2013' ? 0x96 : c.charCodeAt(0))))), { text, guessed: true });
+});
+
+test('undo takes back an import or a restore, and nothing done since', () => {
+  const app = appWithIds();
+  const state = `() => ({ roles: roles.map(r => r.name + ': ' + r.description), folders: groups.map(g => g.name), active: getActiveRole()?.name })`;
+  const withUndo = (setup, since) => app.run(`(defs) => {
+    roles = []; groups = []; activeRoleId = null;
+    const g = ensureGroup('Mine');
+    roles.push(makeRole({ id: 'one', name: 'One', description: 'before', groupId: g.id }), makeRole({ id: 'two', name: 'Two', description: 'before' }));
+    activeRoleId = 'two'; saveState();
+    let undo; const real = showToast; showToast = (text, type, action) => { undo = action.onClick; };
+    (${setup})(defs);
+    showToast = real;
+    (${since})();
+    undo();
+    return (${state})();
+  }`, [roleDef(1, 'One', [APPS('Read')]), roleDef(2, 'New one', [APPS('Read')])]);
+  const importing = 'defs => importRoleDefinitions(readRoleDefinitions({ value: defs }))';
+  const replacing = `() => restoreBackup(readBackup({ app: 'intune-rbac-designer', groups: [{ id: 'b', name: 'From the backup' }], roles: [{ id: 'one', name: 'Restored', description: 'x', groupId: 'b', permissions: [] }] }), 'replace')`;
+  const adding    = replacing.replace("'replace'", "'merge'");
+  const nothing   = '() => {}';
+  const before    = { roles: ['One: before', 'Two: before'], folders: ['Mine'], active: 'Two' };
+  [importing, replacing, adding].forEach(change => assert.deepStrictEqual(withUndo(change, nothing), before, change));
+
+  const making = "() => { roles.push(makeRole({ id: 'since', name: 'Made since' })); activeRoleId = 'since'; }";
+  [importing, replacing, adding].forEach(change => assert.deepStrictEqual(withUndo(change, making),
+    { roles: [...before.roles, 'Made since: '], folders: ['Mine'], active: 'Made since' }, change));
+  // An edit to a role the import didn't touch, and a role moved into a folder that came with it
+  assert.deepStrictEqual(withUndo(importing, "() => { const two = roles.find(r => r.id === 'two'); two.description = 'since'; two.groupId = groups.find(g => g.name === IMPORT_FOLDER).id; }"),
+    { roles: ['One: before', 'Two: since'], folders: ['Mine', 'Imported from Intune'], active: 'Two' });
+  // A folder that is gone again leaves its role without one, not lost
+  assert.strictEqual(app.run(() => roles.every(r => !r.groupId || groups.some(g => g.id === r.groupId))), true);
+});
+
 test('a copy of a linked role is a role of its own', () => {
   const app = appWithIds();
   importInto(app, roleDef(1, 'Apps', [APPS('Read'), EXTRA.id]));
@@ -232,6 +366,16 @@ test('a role from a newer version of the app can be brought up to date in this o
   assert.deepStrictEqual([first(app).changes, ids()], [[], [APPS('Read'), EXTRA.id]]);
   importInto(app, roleDef(1, 'Apps', [APPS('Read'), EXTRA.id]));
   assert.deepStrictEqual([first(app).changes, ids()], [[], [APPS('Read'), EXTRA.id]]);
+});
+
+test('a linked role can be made again under another name', () => {
+  const app = appWithIds();
+  importInto(app, roleDef(1, 'Apps', [APPS('Read')]));
+  const plan = name => app.run(name => { const p = rolePlan(roles[0], { asNew: true, name }); return [graphRequest(p).method, p.title, p.body.displayName, buildPowerShell([p]).includes(`Name = '${p.title}'`)]; }, name);
+  assert.deepStrictEqual(plan('Apps for the North'), ['POST', 'Apps for the North', 'Apps for the North', true]);
+  assert.deepStrictEqual(plan('   '), ['POST', 'Apps', 'Apps', true]);
+  // Without asking for a new one, the name in the box doesn't count
+  assert.strictEqual(app.run(() => rolePlan(roles[0], { name: 'Other' }).body.displayName), 'Apps');
 });
 
 test('a role with no changes isn\'t touched', () => {
@@ -324,6 +468,23 @@ test('an assignment without scope tags reaches everything', () => {
   assert.strictEqual(g.mixed, true);
 });
 
+test('what merging adds to an assignment without scope tags shows under every tag', () => {
+  const app = loadApp();
+  const r = app.run(() => {
+    const give = (name, permissions, scopeTags) => makeRole({ name, permissions: new Set(permissions), assignments: [makeAssignment({ adminGroups: ['G'], scopeGroups: ['All users'], scopeTags })] });
+    roles = [give('One', ['Mobile apps||Read'], []), give('Two', ['Mobile apps||Read', 'Mobile apps||Delete', 'Mobile apps||Assign'], ['Y']), give('Three', ['Filters||Read'], ['Z'])];
+    saveState();
+    const [{ cells, extras }] = analyseGroups(roles);
+    const sheet = groupAccessRows(roles).filter(row => row[1] === 'Mobile apps').map(row => row.slice(2, 5));
+    return { del: Object.fromEntries(cells.get('Mobile apps||Delete')), assign: Object.fromEntries(cells.get('Mobile apps||Assign')), filters: Object.fromEntries(cells.get('Filters||Read')), extras: extras.map(e => [e.tag, e.gained]), sheet };
+  });
+  assert.deepStrictEqual(r.del, { y: true, z: false, '': false });
+  assert.deepStrictEqual(r.assign, { y: true }, 'Assign is never merged');
+  assert.deepStrictEqual(r.filters, { z: true }, 'nor is anything in another category');
+  assert.deepStrictEqual(r.extras, [['', ['Delete']]]);
+  assert.deepStrictEqual(r.sheet, [['Y', 'Assign, Delete, Read', ''], ['Z', 'Read', 'Delete'], ['None (everything)', 'Read', 'Delete']]);
+});
+
 test('merging that only lets a group see more is a note, not a warning', () => {
   const level = more => loadApp().run(extra => {
     const role = (name, permissions, tag) => makeRole({ name, permissions: new Set(permissions), assignments: [makeAssignment({ name, adminGroups: ['G'], scopeGroups: ['U'], scopeTags: [tag] })] });
@@ -349,6 +510,31 @@ test('the closest built-in role is the one that covers the most, not the smalles
   assert.strictEqual(best, 'Help Desk Operator');
 });
 
+test('permissions the app doesn\'t list count wherever roles are compared or written down', () => {
+  const app = appWithIds();
+  importInto(app, roleDef(1, 'With', [APPS('Read'), EXTRA.id]), roleDef(2, 'Without', [APPS('Read')]));
+  const r = app.run(() => {
+    const [one, two] = roles;
+    one.assignments.push(makeAssignment({ adminGroups: ['G'], scopeGroups: ['All users'], scopeTags: ['X'] }));
+    saveState();
+    const { sections, differing, shared } = compareRows(roles);
+    const wb = buildWorkbook(roles);
+    const rows = name => XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' });
+    return {
+      differing, shared, last: sections[sections.length - 1], counts: [permissionCount(one), permissionCount(two)],
+      own: rows('With').slice(1).filter(row => row[3]).map(row => row.slice(0, 2)),
+      groups: rows('Admin Groups').slice(1).map(row => row.slice(1, 5)),
+      summary: rows('Summary').map(row => row.slice(0, 3)),
+    };
+  });
+  const NAME = 'Brand new – Read', PLACE = "Not in this app's list";
+  assert.deepStrictEqual([r.differing, r.shared, r.counts], [1, 1, [2, 1]]);
+  assert.deepStrictEqual(r.last, { category: PLACE, rows: [{ category: PLACE, action: NAME, cells: [true, false], differs: true }] });
+  assert.deepStrictEqual(r.own, [['Mobile apps', 'Read'], [PLACE, NAME]]);
+  assert.deepStrictEqual(r.groups, [['Mobile apps', 'X', 'Read', ''], [PLACE, 'X', NAME, '']]);
+  assert.deepStrictEqual(r.summary, [['Role Name', 'Total Permissions Selected', "Permissions Not In This App's List"], ['With', 1, 1], ['Without', 1, 0]]);
+});
+
 // ── Excel ─────────────────────────────────────────────────────────────────────
 test('the workbook carries its formatting', () => {
   const app = appWithIds();
@@ -371,5 +557,43 @@ test('the workbook carries its formatting', () => {
   assert.deepStrictEqual(JSON.parse(file), { sheets: ['Apps', 'Assignments', 'Admin Groups', 'Changes', 'Summary'], colours: true, header: true, green: 3, frozen: true });
 });
 
-console.log(failures ? `\n${failures} test(s) failed` : '\nAll tests passed');
-process.exit(failures ? 1 : 0);
+test('no name can produce a workbook that Excel won\'t open', () => {
+  const app = loadApp();
+  const turtle = '\u{1F422}', half = turtle[0];
+  const names = [`${'A'.repeat(30)}${turtle}`, `${'A'.repeat(30)}${turtle}`, `${'B'.repeat(26)}${turtle}${turtle}${turtle}`, `C${half}C`, `${half}`, "'History'", '[]'];
+  const { sheets, wellFormed } = JSON.parse(app.raw(names => {
+    roles = names.map(name => makeRole({ name, description: `${name[name.length - 1]}`, permissions: new Set(['Mobile apps||Read']) }));
+    const zip  = XLSX.CFB.read(styleWorkbook(buildWorkbook(roles)), { type: 'buffer' });
+    const text = p => new TextDecoder().decode(new Uint8Array(XLSX.CFB.find(zip, p).content));
+    const parts = zip.FullPaths.filter(p => p.endsWith('.xml')).map(p => new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.indexOf(p)].content)));
+    return JSON.stringify({
+      sheets: [...text('/xl/workbook.xml').matchAll(/<sheet name="([^"]*)" sheetId="\d+"/g)].map(m => m[1]),
+      // Every tag is closed, with nothing eaten by half a character before it
+      wellFormed: parts.every(xml => { const open = []; for (const [, end, tag, , self] of xml.matchAll(/<(\/?)([\w:]+)((?:\s+[\w:]+="[^"<]*")*)\s*(\/?)>/g)) { if (end) { if (open.pop() !== tag) return false; } else if (!self) open.push(tag); } return !open.length; }),
+    });
+  }, names));
+  assert.strictEqual(sheets.length, names.length + 1, JSON.stringify(sheets));
+  assert.strictEqual(new Set(sheets.map(s => s.toLowerCase())).size, sheets.length, 'no two alike');
+  sheets.forEach(s => assert.ok(s.length <= 31 && !/\p{Surrogate}/u.test(s), s));
+  assert.ok(wellFormed);
+});
+
+test('a picture of many roles is drawn smaller, and refused when it couldn\'t be read', () => {
+  const app = loadApp();
+  const scale = (w, h) => app.run((w, h) => { try { return imageScale(w, h); } catch { return null; } }, w, h);
+  assert.strictEqual(scale(1200, 3000), 2);
+  // 90 roles that use every permission between them
+  const many = scale(7647, 9851);
+  assert.ok(many > 1 && 7647 * many <= 16384 && 9851 * many <= 16384 && 7647 * many * 9851 * many <= 268435456, String(many));
+  assert.strictEqual(scale(40000, 9851), null);
+});
+
+(async () => {
+  let failures = 0;
+  for (const [name, fn] of tests) {
+    try { await fn(); console.log(`ok    ${name}`); }
+    catch (err) { failures++; console.log(`FAIL  ${name}\n${String(err.stack || err).split('\n').slice(0, 12).join('\n')}`); }
+  }
+  console.log(failures ? `\n${failures} test(s) failed` : '\nAll tests passed');
+  process.exit(failures ? 1 : 0);
+})();

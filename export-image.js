@@ -42,28 +42,25 @@ function buildComparisonTable(roles) {
   // Body rows
   const tbody = document.createElement('tbody');
 
-  ALL_CATEGORIES.forEach(cat => {
-    // Only permissions that at least one role has; the category is named on the first of them
-    const used = cat.permissions.filter(p => roles.some(role => role.permissions.has(permKey(cat.category, p.action))));
-
-    used.forEach((perm, idx) => {
+  // Only permissions that at least one role has; the category is named on the first of them
+  compareRows(roles).sections.forEach(({ category, rows }) => {
+    rows.forEach((row, idx) => {
       const tr = document.createElement('tr');
 
       const catTd = document.createElement('td');
       catTd.className = 'cat-cell';
-      catTd.textContent = idx === 0 ? cat.category : '';
+      catTd.textContent = idx === 0 ? category : '';
       catTd.style.fontWeight = idx === 0 ? '600' : '400';
       if (idx !== 0) catTd.style.borderTop = 'none';
       tr.appendChild(catTd);
 
       const actionTd = document.createElement('td');
-      actionTd.textContent = perm.action;
+      actionTd.textContent = row.action;
       tr.appendChild(actionTd);
 
-      roles.forEach(role => {
+      row.cells.forEach(selected => {
         const td = document.createElement('td');
         td.className = 'check-cell';
-        const selected = role.permissions.has(permKey(cat.category, perm.action));
         td.classList.add(selected ? 'yes' : 'no');
         td.textContent = selected ? '✓' : '—';
         tr.appendChild(td);
@@ -75,6 +72,15 @@ function buildComparisonTable(roles) {
 
   table.appendChild(tbody);
   container.appendChild(table);
+}
+
+// Twice the size on screen, for sharp text, or as much less as it takes to stay within what a
+// browser can draw. Below its normal size the text would be hard to read.
+function imageScale(width, height) {
+  const MAX_SIDE = 16000, MAX_AREA = 250e6;   // pixels; Chrome and Edge stop at 16384 and 268 million
+  const scale = Math.min(2, MAX_SIDE / width, MAX_SIDE / height, Math.sqrt(MAX_AREA / (width * height)));
+  if (scale < 0.9) throw new Error(`Too many roles for one picture (${width} x ${height})`);
+  return scale;
 }
 
 async function exportComparisonImage(roles) {
@@ -95,7 +101,7 @@ async function exportComparisonImage(roles) {
   try {
     const canvas = await html2canvas(container, {
       backgroundColor: '#ffffff',
-      scale: 2,
+      scale: imageScale(container.offsetWidth, container.offsetHeight),
       useCORS: true,
       logging: false
     });
@@ -104,12 +110,10 @@ async function exportComparisonImage(roles) {
     container.style.position = 'fixed';
     container.style.zIndex = 'auto';
 
-    const link = document.createElement('a');
-    const date = todayStamp();
-    link.download = `Intune-RBAC-Comparison-${date}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
-
+    // Null if the picture is too large after all: some browsers allow less than others
+    const picture = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!picture) throw new Error(`The browser can't make a picture of ${canvas.width} x ${canvas.height}`);
+    downloadFile(`Intune-RBAC-Comparison-${todayStamp()}.png`, picture, 'image/png');
     showToast('Comparison image saved.', 'success');
   } catch (err) {
     container.style.left = '-9999px';

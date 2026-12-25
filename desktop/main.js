@@ -3,7 +3,7 @@
 // The app itself is the same static page that runs in a browser (index.html and friends).
 // This file only gives it a window, keeps it offline, and sends exports to the Downloads folder.
 
-const { app, BrowserWindow, Menu, nativeTheme, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, screen, session, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -120,18 +120,44 @@ function lockDownSession() {
   // Exports go straight to Downloads, like they would from a browser, and the file is then
   // highlighted in Explorer so it is obvious where it went.
   ses.on('will-download', (_event, item) => {
-    let target;
     try {
       const dir = app.getPath('downloads');
       fs.accessSync(dir, fs.constants.W_OK);
-      target = uniquePath(dir, path.basename(item.getFilename()));
+      item.setSavePath(uniquePath(dir, path.basename(item.getFilename())));
     } catch {
-      return; // no usable Downloads folder: fall back to the standard Save As dialog
+      // no usable Downloads folder: the standard Save As dialog asks for another
     }
-    item.setSavePath(target);
+
+    let reported = false;
+    const failed = () => {
+      if (reported) return;
+      reported = true;
+      item.cancel();
+      reportNotSaved(item);
+    };
+    item.on('updated', (_e, state) => { if (state === 'interrupted') failed(); });
     item.once('done', (_e, state) => {
-      if (state === 'completed') shell.showItemInFolder(target);
+      if (state === 'completed') shell.showItemInFolder(item.getSavePath());
+      else if (state === 'interrupted') failed();
+      else if (!reported) takeBackSaved();   // the Save As dialog was closed
     });
+  });
+}
+
+// The page says that a file was saved as soon as it has handed it over, and hears no more of it
+function takeBackSaved() {
+  mainWindow?.webContents.executeJavaScript('hideToast()').catch(() => {});
+}
+
+function reportNotSaved(item) {
+  if (!mainWindow) return;
+  takeBackSaved();
+  const target = item.getSavePath() || item.getFilename();
+  dialog.showMessageBox(mainWindow, {
+    type: 'error',
+    title: 'Intune RBAC Designer',
+    message: `${path.basename(target)} wasn't saved.`,
+    detail: `It couldn't be written to ${path.dirname(target)}. The disk may be full, or security software may have blocked it. Your roles are still in the app.`,
   });
 }
 

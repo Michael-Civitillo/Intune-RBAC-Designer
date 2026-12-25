@@ -95,7 +95,7 @@ Everything is saved automatically as you go.
 
 ### Share it and keep it
 
-**Undo instead of "Are you sure?"** — Deleting a role or folder happens straight away, with an **Undo** button in the notification that puts it back exactly where it was.
+**Undo instead of "Are you sure?"** — Deleting a role or folder happens straight away, with an **Undo** button in the notification that puts it back exactly where it was. Importing roles and restoring a backup can be undone too; anything you did in the meantime stays.
 
 **Export to Excel** — One workbook with a sheet per role, the planned assignments, what each admin group ends up with, what has changed in roles that are live in Intune, and a summary. Selected permissions are highlighted green and carry their notes, and every sheet can be filtered. Ready to share with your team or attach to a change request.
 
@@ -117,7 +117,7 @@ Everything is saved automatically as you go.
 
 **Resizable sidebar** — Drag the right edge of the sidebar to make the role column wider or narrower. From the keyboard, tab to the edge and use the arrow keys. A name that is still too long shows in full when you point at it. The width is remembered between sessions; double-click the edge, or press Enter on it, to reset it.
 
-**High-impact permission guardrail** — Permissions like *Wipe*, *Retire*, *Reset passcode*, *Delete* on managed devices, both Remote Help *unattended control* permissions, and those that delete or roll back a Cloud PC carry a **High impact** badge. When you grant one, the app asks you to confirm before it's added. If you're sure you want to keep moving fast, tick "Don't show this warning again in this window" and the prompt is suppressed for the rest of the session.
+**High-impact permission guardrail** — Permissions like *Wipe*, *Retire*, *Clean PC*, *Offboard*, *Reset passcode*, *Delete* on managed devices, both Remote Help *unattended control* permissions, and those that delete or roll back a Cloud PC carry a **High impact** badge. When you grant one, the app asks you to confirm before it's added. If you're sure you want to keep moving fast, tick "Don't show this warning again in this window" and the prompt is suppressed for the rest of the session.
 
 <p align="center"><img src="docs/screenshots/destructive-warning.png" width="480" alt="The confirmation shown before a high-impact permission such as Wipe is added"></p>
 
@@ -230,7 +230,7 @@ Intune identifies every permission by an internal ID, and Microsoft doesn't publ
 
    ```
    Connect-MgGraph -Scopes "DeviceManagementRBAC.Read.All"
-   Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/beta/deviceManagement/resourceOperations" -OutputType Json | Set-Content resourceOperations.json
+   Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/beta/deviceManagement/resourceOperations" -OutputType Json | Set-Content resourceOperations.json -Encoding UTF8
    ```
 
 2. In the app, open **Backup and import** and choose the file, or paste the text. The app matches each entry to its permission by name and tells you how many it matched.
@@ -248,11 +248,13 @@ A linked role shows **In Intune** under its name, or the number of **changes** m
 3. reads the role back to make sure they arrived, and
 4. offers to save a fresh export, for you to bring back into the app.
 
-Importing a role again brings it up to date: what changed in Intune comes in, and what you changed in the app is kept. If a role has permissions the app doesn't list, they are named, kept, and sent along with every update.
+Importing a role again brings it up to date: what changed in Intune comes in, and what you changed in the app is kept. If a role has permissions the app doesn't list, they are named, kept, and sent along with every update, and they count when roles are compared or exported.
+
+To make another role instead of changing the live one, switch on **As a new role**. For the same tenant it needs a name of its own.
 
 ### Multi Admin Approval
 
-If role changes need a second administrator's approval in your tenant, the script asks for a reason, sends the request and waits. Another administrator approves it in the admin center under **Tenant administration → Multi Admin Approval → Received requests**, and the script finishes the change. You can also close it, run it again later, and enter the request ID it gave you.
+If role changes need a second administrator's approval in your tenant, the script asks for a reason, sends the request and waits. Another administrator approves it in the admin center under **Tenant administration → Multi Admin Approval → Received requests**, and the script finishes the change. You can also close it, run it again later, and enter the request ID it gave you. If your account can't see the request, the script asks you to press Enter once it has been approved.
 
 ### Windows 365 roles
 
@@ -266,7 +268,9 @@ Nothing is sent anywhere by the app itself. It stays offline: you run the Graph 
 
 Roles and folders are saved to `localStorage` under the key `intuneRbacRoles`. To back up your work or move it to another machine, use **Backup and import** in the sidebar: it saves one file and reads it back in.
 
-The Windows app and the browser version each keep their own copy; they don't share roles. A backup file is how you move between them.
+The Windows app and the browser version each keep their own copy; they don't share roles. A backup file is how you move between them. Two browser tabs do share theirs, and keep up with each other.
+
+If the storage is ever full, a bar across the top says that your changes aren't being saved, and offers to save them as a backup file.
 
 Data format is versioned — the app handles migrating from older saves automatically.
 

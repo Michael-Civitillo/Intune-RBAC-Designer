@@ -307,6 +307,24 @@ function reviveAll(data) {
 }
 
 let savedCount = 0;   // goes up with every save, so results worked out from the roles can be reused until then
+let savedText  = null; // what this window last saved or loaded
+
+// Writes something to the browser's storage, which refuses once the app has used up its share.
+// Returns whether it worked.
+function persist(key, text) {
+  try { localStorage.setItem(key, text); return true; } catch { return false; }
+}
+
+// The same for what the user would miss. Until it works again, a bar across the top says that
+// changes aren't being saved.
+const unsaved = new Set();
+function persistOrWarn(key, text) {
+  const saved = persist(key, text);
+  if (saved) unsaved.delete(key); else unsaved.add(key);
+  const bar = document.getElementById('save-problem');
+  if (bar) bar.hidden = unsaved.size === 0;
+  return saved;
+}
 
 function saveState() {
   savedCount++;
@@ -315,7 +333,8 @@ function saveState() {
     groups,
     roles: roles.map(serializeRole),
   };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  const text = JSON.stringify(data);
+  if (persistOrWarn(STORAGE_KEY, text)) savedText = text;
 }
 
 // Set when saved data could not be read in full; shown to the user once the app is up
@@ -325,12 +344,38 @@ let loadProblem = '';
 // save would otherwise overwrite it. "Backup and import" offers it back as a file.
 const UNREADABLE_KEY = `${STORAGE_KEY}.unreadable`;
 
-function keepUnreadable(raw) {
-  try { localStorage.setItem(UNREADABLE_KEY, raw); return true; } catch { return false; }
+function keepUnreadable(raw) { return persist(UNREADABLE_KEY, raw); }
+
+// The app can be open in two browser tabs at once. Each works on a copy of its own and saves all of
+// it, so a tab that didn't take over what the other one saved would undo it with its next save.
+// Everything done here is saved as it happens, so there is nothing in this copy to lose.
+function followOtherWindow() {
+  if (!unsaved.has(GRAPH_IDS_KEY)) loadGraphIds();
+  const raw = localStorage.getItem(STORAGE_KEY);
+  // Nothing there means that the site's data was cleared. What is in this window may be all there is.
+  if (raw === null || raw === savedText || unsaved.has(STORAGE_KEY)) return;
+  const active = activeRoleId;
+  // All of these may be about a role as it was
+  document.getElementById('destructive-cancel')?.click();
+  closeDialog();
+  hideToast();
+  loadState();
+  recogniseUnlisted();
+  if (roles.some(r => r.id === active)) activeRoleId = active;
+  savedCount++;
+  render();
+}
+
+function initOtherWindow() {
+  window.addEventListener('storage', e => { if (e.key === STORAGE_KEY || e.key === GRAPH_IDS_KEY) followOtherWindow(); });
+  // In case that didn't arrive, for example because the browser had put this tab to sleep
+  window.addEventListener('focus', followOtherWindow);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) followOtherWindow(); });
 }
 
 function loadState() {
   const raw = localStorage.getItem(STORAGE_KEY);
+  savedText = raw;
   if (!raw) return;
   const where = kept => (kept ? ' The original data has been kept: open Backup and import to save it as a file.' : '');
   try {
@@ -645,17 +690,13 @@ function downloadFile(filename, text, mime = 'application/json') {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-// Opens the system file picker; resolves with { name, text } or null if nothing was chosen
+// Opens the system file picker; resolves with the file, or null if nothing was chosen
 function pickFile(accept = '.json,application/json') {
   return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
-    input.addEventListener('change', async () => {
-      const file = input.files && input.files[0];
-      if (!file) { resolve(null); return; }
-      resolve({ name: file.name, text: await file.text() });
-    });
+    input.addEventListener('change', () => resolve((input.files && input.files[0]) || null));
     input.addEventListener('cancel', () => resolve(null));
     input.click();
   });
@@ -723,7 +764,8 @@ function deleteGroup(id) {
     label: 'Undo',
     onClick: () => {
       groups.splice(Math.min(index, groups.length), 0, group);
-      roles.forEach(r => { if (movedIds.includes(r.id)) r.groupId = id; });
+      // Not the ones that have been put somewhere else since
+      roles.forEach(r => { if (movedIds.includes(r.id) && !r.groupId) r.groupId = id; });
       saveState();
       renderSidebar();
       refreshGroupSelect();
@@ -963,6 +1005,8 @@ const DESTRUCTIVE_PERMISSIONS = new Set([
   permKey('Managed apps',     'Wipe'),
   permKey('Remote tasks',     'Wipe'),
   permKey('Remote tasks',     'Retire'),
+  permKey('Remote tasks',     'Clean PC'),
+  permKey('Remote tasks',     'Offboard'),
   permKey('Remote tasks',     'Reset passcode'),
   permKey('Remote tasks',     'Disable lost mode'),
   // Not destructive, but they let a helper into a device with nobody at it. Microsoft's
@@ -1822,7 +1866,7 @@ function renderPermissionsTab(body, role) {
 
   document.getElementById('toggle-descriptions').addEventListener('change', e => {
     showDescriptions = e.target.checked;
-    localStorage.setItem(SHOW_DESC_KEY, showDescriptions ? '1' : '0');
+    persist(SHOW_DESC_KEY, showDescriptions ? '1' : '0');
     document.getElementById('permissions-pane').classList.toggle('hide-descriptions', !showDescriptions);
   });
 
@@ -1970,7 +2014,7 @@ function applyDarkMode(dark, remember = false) {
   const btn = document.getElementById('btn-dark-mode');
   btn.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
   btn.setAttribute('aria-label', btn.title);
-  if (remember) localStorage.setItem(DARK_MODE_KEY, dark ? '1' : '0');
+  if (remember) persist(DARK_MODE_KEY, dark ? '1' : '0');
 }
 
 function loadDarkMode() {
@@ -1999,7 +2043,7 @@ function setSidebarWidth(width, remember = true) {
     .setAttribute('aria-valuenow', clamped ?? Math.round(sidebar.getBoundingClientRect().width));
   if (!remember) return;
   if (clamped === null) localStorage.removeItem(SIDEBAR_WIDTH_KEY);
-  else localStorage.setItem(SIDEBAR_WIDTH_KEY, clamped);
+  else persist(SIDEBAR_WIDTH_KEY, clamped);
 }
 
 function loadSidebarWidth() {
@@ -2086,6 +2130,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initDialog();
   initMenu();
   initToast();
+  initOtherWindow();
+  document.getElementById('btn-save-problem').addEventListener('click', saveBackupFile);
 
   document.getElementById('btn-dark-mode').addEventListener('click', () => {
     applyDarkMode(document.documentElement.getAttribute('data-theme') !== 'dark', true);

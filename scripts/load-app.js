@@ -60,7 +60,7 @@ function loadApp({ saved = {} } = {}) {
 
   // What the page does as it opens, minus the drawing
   vm.runInContext(`
-    render = renderSidebar = renderMainPanel = closeDialog = () => {};
+    render = renderSidebar = renderMainPanel = closeDialog = hideToast = () => {};
     showToast = (text, type) => { lastToast = { text, type }; };
     var lastToast = null;
     loadGraphIds(); loadState(); recogniseUnlisted();

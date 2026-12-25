@@ -2,7 +2,7 @@
 
 // ── Role summary ──────────────────────────────────────────────────────────────
 function openSummaryDialog(role) {
-  const totalSelected = role.permissions.size;
+  const total         = permissionCount(role);
   const highImpact    = highImpactKeys(role).length;
   const findings      = runChecks(role, roles);
   const catsUsed      = categoriesUsed(role);
@@ -14,7 +14,7 @@ function openSummaryDialog(role) {
     title: role.name || 'Unnamed role',
     body: `
       <div class="summary-stats">
-        <div class="stat-card"><div class="stat-num">${totalSelected}</div><div class="stat-label">${totalSelected === 1 ? 'Permission' : 'Permissions'}</div></div>
+        <div class="stat-card"><div class="stat-num">${total}</div><div class="stat-label">${total === 1 ? 'Permission' : 'Permissions'}</div></div>
         <div class="stat-card"><div class="stat-num">${catsUsed.length}</div><div class="stat-label">${catsUsed.length === 1 ? 'Category' : 'Categories'}</div></div>
         <div class="stat-card${highImpact ? ' warn' : ''}"><div class="stat-num">${highImpact}</div><div class="stat-label">High impact</div></div>
       </div>
@@ -25,7 +25,7 @@ function openSummaryDialog(role) {
         <h3>Changed since it was imported from Intune${role.live.readAt ? ` on ${escHtml(formatDate(role.live.readAt))}` : ''}</h3>
         ${changesHtml(changes)}
       </div>` : ''}
-      ${totalSelected === 0 ? '<p class="summary-empty">No permissions selected for this role yet.</p>' : ''}
+      ${total === 0 ? '<p class="summary-empty">No permissions selected for this role yet.</p>' : ''}
       ${catsUsed.length > 0 ? `
       <div class="summary-section">
         <h3>Selected permissions by category</h3>
@@ -40,6 +40,13 @@ function openSummaryDialog(role) {
               `<li><strong>${escHtml(p.action)}:</strong> ${escHtml(role.notes[permKey(cat.category, p.action)])}</li>`).join('')}</ul>` : ''}
           </div>`;
         }).join('')}
+      </div>` : ''}
+      ${role.unlisted.length ? `
+      <div class="summary-section">
+        <h3>${UNLISTED_CATEGORY}</h3>
+        <div class="summary-cat">
+          <div class="summary-perms">${role.unlisted.map(id => `<span class="perm-chip">${escHtml(unlistedName(id))}</span>`).join('')}</div>
+        </div>
       </div>` : ''}
       ${role.assignments.length ? `
       <div class="summary-section">
@@ -150,8 +157,19 @@ function compareRows(chosen) {
     });
     if (rows.length) sections.push({ category: cat.category, rows });
   });
+  // Without these, two roles that do differ could be called the same
+  const unlisted = unlistedIn(chosen).map(id => {
+    const cells   = chosen.map(r => (r.unlisted || []).includes(id));
+    const differs = cells.includes(false);
+    differs ? differing++ : shared++;
+    return { category: UNLISTED_CATEGORY, action: unlistedName(id), cells, differs };
+  });
+  if (unlisted.length) sections.push({ category: UNLISTED_CATEGORY, rows: unlisted });
   return { sections, differing, shared };
 }
+
+// How many permissions a role has in all, with those the app doesn't list
+function permissionCount(role) { return role.permissions.size + (role.unlisted || []).length; }
 
 function openCompareDialog() {
   if (!roles.length) {
@@ -219,7 +237,7 @@ function openCompareDialog() {
           : `<div class="compare-table-wrap" tabindex="0" role="region" aria-label="Comparison"><table class="compare-table">
               <thead><tr>
                 <th class="compare-perm-head" scope="col">Permission</th>
-                ${chosen.map(r => `<th class="compare-role-head" scope="col"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.builtIn ? 'Built-in · ' : ''}${r.permissions.size}</em></th>`).join('')}
+                ${chosen.map(r => `<th class="compare-role-head" scope="col"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.builtIn ? 'Built-in · ' : ''}${permissionCount(r)}</em></th>`).join('')}
               </tr></thead>
               <tbody>
                 ${visible.map(s => `
@@ -278,7 +296,10 @@ function openFindDialog() {
   const status  = dialog.body.querySelector('#find-status');
 
   // Windows 365 permissions only come into it for someone who designs Windows 365 roles
-  const categories = roles.some(r => r.service === 'windows365') ? ALL_CATEGORIES : PERMISSIONS_DATA;
+  const categories = [
+    ...(roles.some(r => r.service === 'windows365') ? ALL_CATEGORIES : PERMISSIONS_DATA),
+    { category: UNLISTED_CATEGORY, permissions: unlistedIn(roles).map(id => ({ action: unlistedName(id), description: 'Came with a role that was imported from Intune.', id })) },
+  ];
 
   function draw() {
     const q = input.value.toLowerCase().trim();
@@ -287,7 +308,7 @@ function openFindDialog() {
       const catMatches = !!q && cat.category.toLowerCase().includes(q);
       const rows = cat.permissions.map(p => {
         const key     = permKey(cat.category, p.action);
-        const holders = roles.filter(r => r.permissions.has(key));
+        const holders = roles.filter(r => (p.id ? r.unlisted.includes(p.id) : r.permissions.has(key)));
         const textOk  = !q ? holders.length > 0   // with no search, list what is actually granted
           : catMatches || p.action.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
         if (!textOk || (impact.checked && !isDestructive(cat.category, p.action))) return null;
