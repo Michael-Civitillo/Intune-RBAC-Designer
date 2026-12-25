@@ -11,6 +11,7 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win portable --x64 --publish never",
+    "test": "node scripts/logic-test.js && node scripts/powershell-test.js",
     "smoke": "node scripts/smoke-test.js"
   },
   "devDependencies": {

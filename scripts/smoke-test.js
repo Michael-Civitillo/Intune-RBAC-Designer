@@ -80,10 +80,11 @@ async function nextExport(dir, pattern, trigger) {
   // Every script the page asks for has to be inside the packaged app
   const features = await page.evaluate(() => ({
     builtInRoles: typeof BUILT_IN_ROLES === 'undefined' ? 0 : BUILT_IN_ROLES.length,
-    missing: ['runChecks', 'renderAssignmentsTab', 'openCompareDialog', 'openFindDialog', 'openDataDialog', 'openIntuneExportDialog']
+    windows365: typeof WINDOWS_365_PERMISSIONS === 'undefined' ? 0 : WINDOWS_365_PERMISSIONS.length,
+    missing: ['runChecks', 'renderAssignmentsTab', 'openCompareDialog', 'openFindDialog', 'openAccessDialog', 'openDataDialog', 'openIntuneExportDialog']
       .filter(name => typeof window[name] !== 'function'),
   }));
-  check('all feature scripts are in the build', features.builtInRoles === 9 && features.missing.length === 0, JSON.stringify(features));
+  check('all feature scripts are in the build', features.builtInRoles === 9 && features.windows365 === 31 && features.missing.length === 0, JSON.stringify(features));
 
   // Start from a clean slate so the test is repeatable on a developer machine too
   await page.evaluate(() => { localStorage.clear(); });

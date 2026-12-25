@@ -103,7 +103,11 @@ function sampleData(PERMISSIONS_DATA, CATALOG_DATE) {
         ...pick('Remote tasks', 'Enable lost mode', 'Disable lost mode', 'Locate device', 'Remote lock', 'Sync devices.'),
         ...read('Managed devices', 'Mobile apps', 'Organization'),
       ],
-      assignments: [assignment('a7', 'Mobile support', ['SG-Intune-Mobile-Support'], ['SG-Devices-iOS'], ['Apple'])],
+      assignments: [
+        assignment('a7', 'Mobile support', ['SG-Intune-Mobile-Support'], ['SG-Devices-iOS'], ['Apple']),
+        // The packagers hold two roles with different scope tags, which is what makes Intune merge them
+        assignment('a10', 'Holiday cover', ['SG-Intune-App-Packagers'], ['SG-Devices-iOS'], ['Apple']),
+      ],
     },
     {
       id: 'security', name: 'Endpoint Security Analyst', groupId: 'g4', reviewed: CATALOG_DATE,
@@ -246,7 +250,7 @@ function sampleData(PERMISSIONS_DATA, CATALOG_DATE) {
       id: `Microsoft.Intune_${c.category.replace(/[^A-Za-z]/g, '')}_${p.action.replace(/[^A-Za-z]/g, '').slice(0, 30)}`,
       resourceName: c.category, actionName: p.action, description: p.description,
     })));
-    graphIds = { ids: readResourceOperations({ value }).ids, loadedAt: new Date().toISOString(), source: 'resourceOperations.json', unknown: 0 };
+    graphIds = { ids: readResourceOperations({ value }).ids, others: {}, loadedAt: new Date().toISOString(), source: 'resourceOperations.json' };
   });
   await page.locator('#btn-intune').click();
   await shootDialog(page, 'create-in-intune');

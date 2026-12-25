@@ -5,13 +5,12 @@ function openSummaryDialog(role) {
   const totalSelected = role.permissions.size;
   const highImpact    = highImpactKeys(role).length;
   const findings      = runChecks(role, roles);
-  const catsUsed      = PERMISSIONS_DATA.filter(cat =>
-    cat.permissions.some(p => role.permissions.has(permKey(cat.category, p.action)))
-  );
+  const catsUsed      = categoriesUsed(role);
+  const changes       = liveChanges(role);
   const group = groups.find(g => g.id === role.groupId);
 
   const dialog = openDialog({
-    eyebrow: 'Role summary',
+    eyebrow: role.service === 'windows365' ? 'Windows 365 role summary' : 'Role summary',
     title: role.name || 'Unnamed role',
     body: `
       <div class="summary-stats">
@@ -22,6 +21,10 @@ function openSummaryDialog(role) {
       ${group ? `<p class="summary-folder">${FOLDER_ICON(13)} ${escHtml(group.name)}</p>` : ''}
       ${role.description.trim() ? `<p class="summary-description">${escHtml(role.description)}</p>` : ''}
       ${findings.length ? `<button class="summary-checks" id="summary-open-checks">${icon(ICON.alert, 14, 'stroke-width="2.3"')}${plural(findings.length, 'thing', 'things')} to check in this role</button>` : ''}
+      ${changes.length ? `<div class="summary-section">
+        <h3>Changed since it was imported from Intune${role.live.readAt ? ` on ${escHtml(formatDate(role.live.readAt))}` : ''}</h3>
+        ${changesHtml(changes)}
+      </div>` : ''}
       ${totalSelected === 0 ? '<p class="summary-empty">No permissions selected for this role yet.</p>' : ''}
       ${catsUsed.length > 0 ? `
       <div class="summary-section">
@@ -30,7 +33,7 @@ function openSummaryDialog(role) {
           const selected = cat.permissions.filter(p => role.permissions.has(permKey(cat.category, p.action)));
           const noted = selected.filter(p => role.notes[permKey(cat.category, p.action)]);
           return `<div class="summary-cat">
-            <div class="summary-cat-name">${escHtml(cat.category)}<span class="summary-cat-count">${selected.length} of ${cat.permissions.length}</span></div>
+            <div class="summary-cat-name">${escHtml(catLabel(cat.category))}<span class="summary-cat-count">${selected.length} of ${cat.permissions.length}</span></div>
             <div class="summary-perms">${selected.map(p =>
               `<span class="perm-chip${isDestructive(cat.category, p.action) ? ' warn' : ''}">${escHtml(p.action)}</span>`).join('')}</div>
             ${noted.length ? `<ul class="summary-notes">${noted.map(p =>
@@ -105,18 +108,36 @@ function openBuiltInDialog() {
 let compareIds      = null;  // Set of role ids picked for comparison; null until first opened
 let compareDiffOnly = true;
 
+// Microsoft's built-in roles, in the shape of a role as far as comparing goes
+const BUILT_IN_FOR_COMPARE = BUILT_IN_ROLES.map(t => ({
+  id: `builtin:${t.name}`, name: t.name, builtIn: true, service: 'intune', permissions: new Set(builtInKeys(t)),
+}));
+
+// The built-in roles by how well they could do the job of `role`: those that cover the most of
+// it come first, and of two that cover as much, the one that gives away less besides.
+// Returns [{ builtIn, shared, extra }], counting permissions.
+function closestBuiltIns(role) {
+  return BUILT_IN_FOR_COMPARE.map(builtIn => {
+    const shared = [...builtIn.permissions].filter(key => role.permissions.has(key)).length;
+    return { builtIn, shared, extra: builtIn.permissions.size - shared };
+  }).sort((a, b) => b.shared - a.shared || a.extra - b.extra);
+}
+
 function defaultCompareIds() {
-  if (roles.length <= 6) return new Set(roles.map(r => r.id));
-  const active = getActiveRole();
-  const peers  = active ? roles.filter(r => r.groupId === active.groupId) : [];
-  return new Set((peers.length >= 2 ? peers : roles.slice(0, 4)).map(r => r.id));
+  const active = getActiveRole() || roles[0];
+  // Intune and Windows 365 roles have nothing in common to compare
+  const alike  = roles.filter(r => r.service === active.service);
+  if (alike.length === 1 && active.service === 'intune') return new Set([active.id, closestBuiltIns(active)[0].builtIn.id]);
+  if (alike.length <= 6) return new Set(alike.map(r => r.id));
+  const peers  = alike.filter(r => r.groupId === active.groupId);
+  return new Set((peers.length >= 2 ? peers : alike.slice(0, 4)).map(r => r.id));
 }
 
 // Rows the chosen roles disagree on, and rows they all share
 function compareRows(chosen) {
   const sections = [];
   let differing = 0, shared = 0;
-  PERMISSIONS_DATA.forEach(cat => {
+  ALL_CATEGORIES.forEach(cat => {
     const rows = [];
     cat.permissions.forEach(p => {
       const key   = permKey(cat.category, p.action);
@@ -133,13 +154,14 @@ function compareRows(chosen) {
 }
 
 function openCompareDialog() {
-  if (roles.length < 2) {
-    showToast('Create at least two roles to compare them.', 'error');
+  if (!roles.length) {
+    showToast('Create a role first. You can then compare it with others, or with the built-in ones.', 'error');
     return;
   }
+  const everyone = [...roles, ...BUILT_IN_FOR_COMPARE];
   if (!compareIds) compareIds = defaultCompareIds();
   // Drop roles that have since been deleted
-  compareIds = new Set([...compareIds].filter(id => roles.some(r => r.id === id)));
+  compareIds = new Set([...compareIds].filter(id => everyone.some(r => r.id === id)));
   if (compareIds.size < 2) compareIds = defaultCompareIds();
 
   const dialog = openDialog({
@@ -150,8 +172,22 @@ function openCompareDialog() {
   });
   const root = dialog.body.querySelector('#compare-root');
 
+  // Offers the built-in roles, the most similar one first, measured against one of the user's own
+  function offerBuiltIns(anchor) {
+    const mine  = roles.filter(r => compareIds.has(r.id) && r.service === 'intune');
+    const against = mine.find(r => r === getActiveRole()) || mine[0] || roles.find(r => r.service === 'intune');
+    const matches = against ? closestBuiltIns(against) : BUILT_IN_FOR_COMPARE.map(builtIn => ({ builtIn }));
+    openMenu(anchor, matches.filter(m => !compareIds.has(m.builtIn.id)).map((m, i) => ({
+      label: m.builtIn.name,
+      hint: against && against.permissions.size
+        ? `${i === 0 && m.shared ? 'Closest match. ' : ''}Has ${m.shared} of the ${against.permissions.size} in ${against.name || 'your role'}, and ${m.extra} more`
+        : plural(m.builtIn.permissions.size, 'permission', 'permissions'),
+      onSelect: () => { compareIds.add(m.builtIn.id); draw(); root.querySelector('#compare-add-builtin')?.focus(); },
+    })));
+  }
+
   function draw() {
-    const chosen = roles.filter(r => compareIds.has(r.id));
+    const chosen = everyone.filter(r => compareIds.has(r.id));
     const { sections, differing, shared } = compareRows(chosen);
     const visible = sections
       .map(s => ({ ...s, rows: compareDiffOnly ? s.rows.filter(r => r.differs) : s.rows }))
@@ -160,8 +196,9 @@ function openCompareDialog() {
     root.innerHTML = `
       <div class="compare-controls">
         <div class="compare-pick" role="group" aria-label="Roles to compare">
-          ${roles.map(r => `<button class="chip-toggle${compareIds.has(r.id) ? ' on' : ''}" data-id="${escAttr(r.id)}" aria-pressed="${compareIds.has(r.id)}">
-            <span class="role-icon ${hueClass(r.id)}">${escHtml(initials(r.name))}</span>${escHtml(r.name || 'Unnamed role')}</button>`).join('')}
+          ${[...roles, ...chosen.filter(r => r.builtIn)].map(r => `<button class="chip-toggle${compareIds.has(r.id) ? ' on' : ''}" data-id="${escAttr(r.id)}" aria-pressed="${compareIds.has(r.id)}">
+            <span class="role-icon ${hueClass(r.id)}">${escHtml(initials(r.name))}</span>${escHtml(r.name || 'Unnamed role')}${r.builtIn ? '<em>Built-in</em>' : ''}</button>`).join('')}
+          ${chosen.filter(r => r.builtIn).length < BUILT_IN_FOR_COMPARE.length ? `<button class="chip-add" id="compare-add-builtin" aria-haspopup="menu" aria-expanded="false">${icon(ICON.plus, 12, 'stroke-width="2.6"')}Built-in role</button>` : ''}
         </div>
         <div class="compare-options">
           <label class="switch" title="Hide permissions that every chosen role has">
@@ -181,7 +218,7 @@ function openCompareDialog() {
           : `<div class="compare-table-wrap"><table class="compare-table">
               <thead><tr>
                 <th class="compare-perm-head">Permission</th>
-                ${chosen.map(r => `<th class="compare-role-head" title="${escAttr(r.name)}"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.permissions.size}</em></th>`).join('')}
+                ${chosen.map(r => `<th class="compare-role-head" title="${escAttr(r.name)}"><span>${escHtml(r.name || 'Unnamed role')}</span><em>${r.builtIn ? 'Built-in · ' : ''}${r.permissions.size}</em></th>`).join('')}
               </tr></thead>
               <tbody>
                 ${visible.map(s => `
@@ -195,10 +232,14 @@ function openCompareDialog() {
 
     root.querySelectorAll('.chip-toggle').forEach(btn => {
       btn.addEventListener('click', () => {
-        compareIds.has(btn.dataset.id) ? compareIds.delete(btn.dataset.id) : compareIds.add(btn.dataset.id);
+        const { id } = btn.dataset;
+        compareIds.has(id) ? compareIds.delete(id) : compareIds.add(id);
         draw();
+        // The chips were redrawn; the keyboard stays where it was (or, for a chip that went, close by)
+        (root.querySelector(`.chip-toggle[data-id="${CSS.escape(id)}"]`) || root.querySelector('#compare-add-builtin'))?.focus();
       });
     });
+    root.querySelector('#compare-add-builtin')?.addEventListener('click', e => offerBuiltIns(e.currentTarget));
     root.querySelector('#compare-diff-only').addEventListener('change', e => {
       compareDiffOnly = e.target.checked;
       draw();
@@ -236,10 +277,13 @@ function openFindDialog() {
   const results = dialog.body.querySelector('#find-results');
   const status  = dialog.body.querySelector('#find-status');
 
+  // Windows 365 permissions only come into it for someone who designs Windows 365 roles
+  const categories = roles.some(r => r.service === 'windows365') ? ALL_CATEGORIES : PERMISSIONS_DATA;
+
   function draw() {
     const q = input.value.toLowerCase().trim();
     let matches = 0, granted = 0;
-    const sections = PERMISSIONS_DATA.map(cat => {
+    const sections = categories.map(cat => {
       const catMatches = !!q && cat.category.toLowerCase().includes(q);
       const rows = cat.permissions.map(p => {
         const key     = permKey(cat.category, p.action);

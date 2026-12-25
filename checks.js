@@ -2,8 +2,9 @@
 // Looks over a role for likely mistakes. Nothing here blocks anything: each finding is a
 // prompt to double-check, with a one-click fix where the fix is unambiguous.
 //
-//   runChecks(role, allRoles) -> [{ id, level: 'warn' | 'info', title, detail, fix? }]
-//   fix: { label, add?: [permKey], remove?: [permKey] }
+//   runChecks(role, allRoles) -> [{ id, level: 'warn' | 'info', title, detail, fix?, group? }]
+//   fix:   { label, add?: [permKey], remove?: [permKey], clearUnknown?, clearUnlisted? }
+//   group: key of an admin group to show in "What an admin group can do"
 
 const REPORT_ACTION = /^view reports$/i;
 const VIEW_ACTION   = /^(read|view)\b/i;
@@ -24,11 +25,13 @@ const READ_PAIR_OVERRIDES = {
     { read: 'View scripts',      writes: ['Run script'] },
     { read: 'View applications', writes: ['Take application actions'] },
   ],
+  // For Windows 365, seeing role assignments is part of Roles – Read
+  'Windows 365: Role Assignments': [{ read: 'Read', of: 'Windows 365: Roles', writes: ['Create', 'Delete', 'Update'] }],
 };
 
 const READ_PAIRS = (() => {
   const pairs = new Map();
-  PERMISSIONS_DATA.forEach(cat => {
+  ALL_CATEGORIES.forEach(cat => {
     const actions = cat.permissions.map(p => p.action);
     if (READ_PAIR_OVERRIDES[cat.category]) {
       pairs.set(cat.category, READ_PAIR_OVERRIDES[cat.category]);
@@ -48,13 +51,14 @@ const READ_PAIRS = (() => {
 })();
 
 function listActions(actions) {
-  return actions.length <= 3 ? actions.join(', ') : `${actions.slice(0, 3).join(', ')} and ${actions.length - 3} more`;
+  const names = actions.map(inProse);
+  return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
 }
 
 function runChecks(role, allRoles = []) {
   const findings = [];
   const has = (category, action) => role.permissions.has(permKey(category, action));
-  const selectedIn = category => (PERMISSIONS_DATA.find(c => c.category === category)?.permissions || [])
+  const selectedIn = category => (serviceOf(role).categories.find(c => c.category === category)?.permissions || [])
     .map(p => p.action).filter(a => has(category, a));
 
   // ── Name ──
@@ -73,24 +77,36 @@ function runChecks(role, allRoles = []) {
     findings.push({
       id: 'unknown-permissions', level: 'warn',
       title: `${plural(unknown.length, 'saved permission is', 'saved permissions are')} not in this version's list`,
-      detail: `${unknown.slice(0, 4).map(k => { const { category, action } = splitKey(k); return `${category} – ${action}`; }).join('; ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}. This usually means the role came from a newer version of the app. They are kept in backups, but left out of the counts and of everything exported.`,
+      detail: `${unknown.slice(0, 4).map(permName).map(inProse).join('; ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}. This usually means the role came from a newer version of the app. They are kept in backups, but left out of the counts and of everything exported.`,
       fix: { label: 'Remove them', clearUnknown: true },
+    });
+  }
+
+  // ── Permissions it has in Intune that can't be shown in the list ──
+  const unlisted = role.unlisted || [];
+  if (unlisted.length) {
+    findings.push({
+      id: 'unlisted-permissions', level: 'info',
+      title: `Also has ${plural(unlisted.length, 'permission', 'permissions')} this app doesn't list`,
+      detail: `${unlisted.slice(0, 4).map(unlistedName).join('; ')}${unlisted.length > 4 ? ` and ${unlisted.length - 4} more` : ''}. ${unlisted.length === 1 ? 'It' : 'They'} came with the role from Intune, and ${unlisted.length === 1 ? 'stays' : 'stay'} in it when you create or update it there.`,
+      fix: { label: `Remove ${unlisted.length === 1 ? 'it' : 'them'}`, clearUnlisted: true },
     });
   }
 
   // ── Acting on something without being able to open it ──
   READ_PAIRS.forEach((pairs, category) => {
-    pairs.forEach(({ read, writes }) => {
+    pairs.forEach(({ read, of = category, writes }) => {
       const granted = writes.filter(a => has(category, a));
-      if (!granted.length || has(category, read)) return;
+      if (!granted.length || has(of, read)) return;
+      const readName = of === category ? read : permName(permKey(of, read));
       findings.push({
         id: `read:${category}:${read}`,
         level: 'warn',
-        title: `${category}: ${listActions(granted)} without ${read}`,
+        title: `${catLabel(category)}: ${listActions(granted)} without ${readName}`,
         detail: category === 'Remote assistance connectors'
           ? 'Microsoft notes that Update also requires Remote assistance connectors – Read, to view the status of the TeamViewer connector and remote help.'
-          : `Admins usually need ${read} to open what they are changing, so ${granted.length === 1 ? 'this permission does' : 'these permissions do'} little without it.`,
-        fix: { label: `Add ${read}`, add: [permKey(category, read)] },
+          : `Admins usually need ${readName} to open what they are changing, so ${granted.length === 1 ? 'this permission does' : 'these permissions do'} little without it.`,
+        fix: { label: `Add ${readName}`, add: [permKey(of, read)] },
       });
     });
   });
@@ -131,6 +147,19 @@ function runChecks(role, allRoles = []) {
     });
   }
 
+  if (has('Windows 365: Provisioning Policies', 'Create')) {
+    const missing = ['Azure Network Connections', 'Supported Region', 'Device Images']
+      .map(name => permKey(`Windows 365: ${name}`, 'Read')).filter(key => !role.permissions.has(key));
+    if (missing.length) {
+      findings.push({
+        id: 'needs:provisioning-policy', level: 'warn',
+        title: `Provisioning Policies: Create needs ${missing.length === 1 ? 'one more permission' : `${missing.length} more permissions`}`,
+        detail: `Microsoft lists what an admin needs to create a provisioning policy. This role doesn't have ${missing.map(permName).join(' or ')}.`,
+        fix: { label: `Add ${missing.length === 1 ? 'it' : 'them'}`, add: missing },
+      });
+    }
+  }
+
   // ── Things worth a second look ──
   const escalation = ['Assign', 'Create', 'Update'].filter(a => has('Roles', a));
   if (escalation.length) {
@@ -138,6 +167,16 @@ function runChecks(role, allRoles = []) {
       id: 'risk:role-management', level: 'warn',
       title: `Can change who holds Intune roles (Roles – ${escalation.join(', ')})`,
       detail: "Anyone with this role can create roles or change role assignments, which includes giving themselves more access. Microsoft's built-in Intune Role Administrator exists for this job; keep these permissions out of everyday roles.",
+    });
+  }
+
+  const cloudPcEscalation = ['Roles', 'Role Assignments'].flatMap(name => ['Create', 'Update']
+    .filter(a => has(`Windows 365: ${name}`, a)).map(a => permName(permKey(`Windows 365: ${name}`, a))));
+  if (cloudPcEscalation.length) {
+    findings.push({
+      id: 'risk:cloud-pc-role-management', level: 'warn',
+      title: 'Can change who holds Windows 365 roles',
+      detail: `${cloudPcEscalation.join('; ')}. Anyone with this role can create roles or change role assignments, which includes giving themselves more access. Keep these permissions out of everyday roles.`,
     });
   }
 
@@ -156,7 +195,7 @@ function runChecks(role, allRoles = []) {
     findings.push({
       id: 'risk:high-impact', level: 'info',
       title: `Holds ${highImpact.length} high-impact permissions`,
-      detail: `${highImpact.map(k => { const { category, action } = splitKey(k); return `${category} – ${action}`; }).join('; ')}. Consider whether they all belong in one role, and keep its assignment narrowly scoped.`,
+      detail: `${highImpact.map(permName).join('; ')}. Consider whether they all belong in one role, and keep its assignment narrowly scoped.`,
     });
   }
 
@@ -176,22 +215,45 @@ function runChecks(role, allRoles = []) {
     }
   });
 
+  // An assignment without scope tags is normal where nobody uses them, and a likely slip where they are used
+  const untagged = (role.assignments || []).filter(a => !a.scopeTags.length && a.adminGroups.length);
+  if (untagged.length && allRoles.some(r => r.assignments.some(a => a.scopeTags.length))) {
+    findings.push({
+      id: 'assignment:untagged', level: 'info',
+      title: untagged.length === 1 ? `Assignment "${untagged[0].name.trim() || 'Unnamed assignment'}" has no scope tags` : `${untagged.length} assignments have no scope tags`,
+      detail: 'Other assignments here use scope tags. Without any, admins can see everything their permissions cover, whatever it is tagged with.',
+    });
+  }
+
+  // ── What other roles add to this one ──
+  mergedAccess(role, allRoles).forEach(({ group, tags, extras }) => {
+    const more = extras.map(e => `${catLabel(e.category)} ${placeName(e.tag, tags)}: ${listActions(e.gained)}`);
+    const from = [...new Set(extras.flatMap(e => e.from))].filter(r => r !== role).map(r => `"${r.name || 'Unnamed role'}"`);
+    findings.push({
+      id: `merged:${group.key}`, level: 'warn', group: group.key,
+      title: `${group.name} gets more than this role gives it`,
+      detail: `It also holds ${from.length > 2 ? `${from.length} other roles` : from.join(' and ')}, and Intune merges permissions in the same category. So it can also do this: ${more.slice(0, 3).join('; ')}${more.length > 3 ? `; and more in ${more.length - 3} other places` : ''}.`,
+    });
+  });
+
   return findings;
 }
 
 function applyCheckFix(role, finding) {
-  const { add = [], remove = [], clearUnknown = false } = finding.fix;
-  const added   = add.filter(k => !role.permissions.has(k));
-  const removed = remove.filter(k => role.permissions.has(k));
-  const unknown = clearUnknown ? role.unknown : null;
+  const { add = [], remove = [], clearUnknown = false, clearUnlisted = false } = finding.fix;
+  const added    = add.filter(k => !role.permissions.has(k));
+  const removed  = remove.filter(k => role.permissions.has(k));
+  const unknown  = role.unknown, unlisted = role.unlisted;
   added.forEach(k => role.permissions.add(k));
   removed.forEach(k => role.permissions.delete(k));
-  if (clearUnknown) role.unknown = [];
+  if (clearUnknown)  role.unknown  = [];
+  if (clearUnlisted) role.unlisted = [];
   saveState();
   return () => {
     added.forEach(k => role.permissions.delete(k));
     removed.forEach(k => role.permissions.add(k));
-    if (unknown) role.unknown = unknown;
+    if (clearUnknown)  role.unknown  = unknown;
+    if (clearUnlisted) role.unlisted = unlisted;
     saveState();
   };
 }
@@ -208,6 +270,7 @@ function checksListHtml(findings) {
         <span>${escHtml(f.detail)}</span>
       </div>
       ${f.fix ? `<button class="btn btn-secondary btn-sm check-fix" data-index="${i}">${escHtml(f.fix.label)}</button>` : ''}
+      ${f.group ? `<button class="btn btn-secondary btn-sm check-fix check-group" data-group="${escAttr(f.group)}">Show the group</button>` : ''}
     </li>`).join('')}</ul>`;
 }
 
@@ -225,7 +288,10 @@ function openChecksDialog(role) {
     dialog.body.innerHTML = `
       <p class="dialog-lead">These are prompts to double-check, not rules. Nothing here stops you exporting the role.</p>
       ${checksListHtml(findings)}`;
-    dialog.body.querySelectorAll('.check-fix').forEach(btn => {
+    dialog.body.querySelectorAll('.check-group').forEach(btn => {
+      btn.addEventListener('click', () => openAccessDialog(btn.dataset.group));
+    });
+    dialog.body.querySelectorAll('.check-fix[data-index]').forEach(btn => {
       btn.addEventListener('click', () => {
         const finding = findings[Number(btn.dataset.index)];
         const undo = applyCheckFix(role, finding);

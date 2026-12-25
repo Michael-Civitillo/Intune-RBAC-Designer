@@ -72,6 +72,13 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
+      - name: Test the logic
+        run: node scripts/logic-test.js
+
+      # In both PowerShells an admin may have: Windows PowerShell 5.1 and PowerShell 7
+      - name: Run the scripts the app writes
+        run: node scripts/powershell-test.js --require
+
       - name: Build the portable exe
         run: npm run dist
 

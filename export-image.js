@@ -42,17 +42,11 @@ function buildComparisonTable(roles) {
   // Body rows
   const tbody = document.createElement('tbody');
 
-  PERMISSIONS_DATA.forEach(cat => {
-    // Only include categories that at least one role has selected
-    const catIsUsed = roles.some(role =>
-      cat.permissions.some(p => role.permissions.has(permKey(cat.category, p.action)))
-    );
-    if (!catIsUsed) return;
+  ALL_CATEGORIES.forEach(cat => {
+    // Only permissions that at least one role has; the category is named on the first of them
+    const used = cat.permissions.filter(p => roles.some(role => role.permissions.has(permKey(cat.category, p.action))));
 
-    cat.permissions.forEach((perm, idx) => {
-      const permIsUsed = roles.some(role => role.permissions.has(permKey(cat.category, perm.action)));
-      if (!permIsUsed) return;
-
+    used.forEach((perm, idx) => {
       const tr = document.createElement('tr');
 
       const catTd = document.createElement('td');

@@ -1,9 +1,11 @@
 // ── State ─────────────────────────────────────────────────────────────────────
 // A role looks like:
-//   { id, name, groupId, permissions: Set<permKey>, description, notes: { permKey: text },
+//   { id, name, groupId, service, permissions: Set<permKey>, description, notes: { permKey: text },
 //     assignments: [{ id, name, description, adminGroups, scopeGroups, scopeTags }],
 //     reviewed: 'YYYY-MM-DD',    // the permission list revision it was last reviewed against
-//     unknown: [permKey] }       // saved permissions this version's list doesn't have
+//     unknown: [permKey],        // saved permissions this version's list doesn't have
+//     unlisted: [actionId],      // permissions it has in Intune that aren't in the permission list
+//     live }                     // the role in Intune it is linked to, or null (see intune.js)
 let roles             = [];
 let groups            = [];   // [{ id, name, collapsed }]
 let activeRoleId      = null;
@@ -19,10 +21,28 @@ let suppressNextClick = false; // eat the click that follows a completed drag
 const STORAGE_KEY   = 'intuneRbacRoles';
 const DARK_MODE_KEY = 'intuneRbacDarkMode';
 const SHOW_DESC_KEY = 'intuneRbacShowDescriptions';
-const SAVE_VERSION  = 3;
+const SAVE_VERSION  = 4;
+const CLAMP_FROM    = 130; // characters; anything shorter never needs more than three lines
 
-const TOTAL_PERMISSIONS = PERMISSIONS_DATA.reduce((n, c) => n + c.permissions.length, 0);
-const CLAMP_FROM        = 130; // characters; anything shorter never needs more than three lines
+// ── Services ──────────────────────────────────────────────────────────────────
+// Custom roles come in two kinds, made in the same place but never mixed. A role is one kind
+// or the other for good, and each kind has a permission list of its own.
+const SERVICES = {
+  intune: {
+    id: 'intune', name: 'Intune',
+    categories: PERMISSIONS_DATA, date: CATALOG_DATE, baseline: CATALOG_BASELINE,
+  },
+  windows365: {
+    id: 'windows365', name: 'Windows 365',
+    categories: WINDOWS_365_PERMISSIONS, date: WINDOWS_365_DATE, baseline: WINDOWS_365_DATE,
+  },
+};
+Object.values(SERVICES).forEach(s => { s.total = s.categories.reduce((n, c) => n + c.permissions.length, 0); });
+const ALL_CATEGORIES = Object.values(SERVICES).flatMap(s => s.categories);
+
+// Anything unheard of counts as Intune, which is all there was before Windows 365 roles
+function serviceById(id) { return Object.hasOwn(SERVICES, String(id)) ? SERVICES[id] : SERVICES.intune; }
+function serviceOf(role) { return serviceById(role.service); }
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
 function icon(paths, size = 16, extra = '') {
@@ -50,6 +70,9 @@ const ICON = {
   download:'<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   upload:  '<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   template:'<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>',
+  monitor: '<rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+  link:    '<path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/>',
+  minus:   '<line x1="5" y1="12" x2="19" y2="12"/>',
 };
 const FOLDER_ICON = (size = 14, cls = '') =>
   `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M2 6a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"/></svg>`;
@@ -126,37 +149,59 @@ function oneLine(text) {
 }
 
 // ── Permission catalogue lookups ──────────────────────────────────────────────
-// permKey -> { category, action, description, added? }
+// permKey -> { service, category, action, description, added? }, in the order they are listed
 const PERM_INDEX = new Map();
-PERMISSIONS_DATA.forEach(cat => cat.permissions.forEach(p =>
-  PERM_INDEX.set(permKey(cat.category, p.action), { category: cat.category, ...p })));
+Object.values(SERVICES).forEach(service => service.categories.forEach(cat => cat.permissions.forEach(p =>
+  PERM_INDEX.set(permKey(cat.category, p.action), { service: service.id, category: cat.category, ...p }))));
+
+// Microsoft's name for a category. Where both services are listed together, use the category
+// itself: it says which service it belongs to.
+const CATEGORY_LABELS = new Map(ALL_CATEGORIES.map(c => [c.category, c.label || c.category]));
+function catLabel(category) { return CATEGORY_LABELS.get(category) || category; }
+
+// "Remote tasks – Wipe"
+function permName(key) {
+  const { category, action } = splitKey(key);
+  return `${catLabel(category)} – ${action}`;
+}
+
+// Some of Microsoft's permission names end in a period ("Sync devices."), which looks like a slip
+// in the middle of a sentence
+function inProse(name) { return name.replace(/\.$/, ''); }
+
+// Puts permission keys in the order of the permission list, with any it doesn't have at the end
+const PERM_ORDER = new Map([...PERM_INDEX.keys()].map((key, i) => [key, i]));
+function sortKeys(keys) {
+  return [...keys].sort((a, b) => (PERM_ORDER.get(a) ?? Infinity) - (PERM_ORDER.get(b) ?? Infinity) || 0);
+}
 
 function getPermDescription(category, action) {
   return PERM_INDEX.get(permKey(category, action))?.description || '';
 }
 
-function countCategoriesUsed(role) {
-  return PERMISSIONS_DATA.filter(cat =>
-    cat.permissions.some(p => role.permissions.has(permKey(cat.category, p.action)))
-  ).length;
+function categoriesUsed(role) {
+  return serviceOf(role).categories.filter(cat =>
+    cat.permissions.some(p => role.permissions.has(permKey(cat.category, p.action))));
 }
 
-// Permissions Microsoft added to Intune after this role was last reviewed
+// Permissions Microsoft added after this role was last reviewed
 function newPermissionKeys(role) {
-  const since = role.reviewed || CATALOG_BASELINE;
-  const keys = [];
-  PERM_INDEX.forEach((perm, key) => { if (perm.added && perm.added > since) keys.push(key); });
-  return keys;
+  const service = serviceOf(role);
+  const since = role.reviewed || service.baseline;
+  return service.categories.flatMap(cat =>
+    cat.permissions.filter(p => p.added && p.added > since).map(p => permKey(cat.category, p.action)));
 }
 
 // ── Roles: creating, saving, loading ──────────────────────────────────────────
 function makeRole(fields = {}) {
+  const service = serviceById(fields.service);
   return {
     id: uid(), name: 'New Role', groupId: null,
     permissions: new Set(), description: '', notes: {}, assignments: [],
-    reviewed: CATALOG_DATE,
-    unknown: [],
+    reviewed: service.date,
+    unknown: [], unlisted: [], live: null,
     ...fields,
+    service: service.id,
   };
 }
 
@@ -170,7 +215,7 @@ function cleanList(list) {
 
 function serializeRole(r) {
   return {
-    id: r.id, name: r.name, groupId: r.groupId || null,
+    id: r.id, name: r.name, groupId: r.groupId || null, service: r.service,
     // Permissions this version doesn't know are kept in the file, so a newer version gets them back
     permissions: [...r.permissions, ...(r.unknown || [])],
     description: r.description || '',
@@ -179,7 +224,9 @@ function serializeRole(r) {
       id: a.id, name: a.name || '', description: a.description || '',
       adminGroups: a.adminGroups || [], scopeGroups: a.scopeGroups || [], scopeTags: a.scopeTags || [],
     })),
-    reviewed: r.reviewed || CATALOG_BASELINE,
+    reviewed: r.reviewed || serviceOf(r).baseline,
+    ...(r.unlisted.length ? { unlisted: r.unlisted } : {}),
+    ...(r.live ? { live: r.live } : {}),
   };
 }
 
@@ -212,15 +259,19 @@ function migrateNotes(notes) {
 function reviveRole(raw, groupIds = null) {
   if (!raw || typeof raw !== 'object') return null;
   const isObject = v => v && typeof v === 'object';
+  const service = serviceById(raw.service);
   const keys = migratePermissions((Array.isArray(raw.permissions) ? raw.permissions : []).filter(k => typeof k === 'string'));
   const known = new Set(), unknown = [];
-  keys.forEach(k => (PERM_INDEX.has(k) ? known.add(k) : unknown.push(k)));
+  keys.forEach(k => (PERM_INDEX.get(k)?.service === service.id ? known.add(k) : unknown.push(k)));
   return makeRole({
     id: safeId(raw.id),
+    service: service.id,
     name: typeof raw.name === 'string' ? oneLine(raw.name) : '',
     groupId: groupIds ? (groupIds.get(raw.groupId) || null) : null,
     permissions: known,
     unknown,
+    unlisted: cleanActionIds(raw.unlisted),
+    live: reviveLive(raw.live),
     description: typeof raw.description === 'string' ? raw.description : '',
     notes: migrateNotes(raw.notes),
     assignments: (Array.isArray(raw.assignments) ? raw.assignments : []).filter(isObject).map(a => makeAssignment({
@@ -229,7 +280,7 @@ function reviveRole(raw, groupIds = null) {
       description: typeof a.description === 'string' ? oneLine(a.description) : '',
       adminGroups: cleanList(a.adminGroups), scopeGroups: cleanList(a.scopeGroups), scopeTags: cleanList(a.scopeTags),
     })),
-    reviewed: typeof raw.reviewed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.reviewed) ? raw.reviewed : CATALOG_BASELINE,
+    reviewed: typeof raw.reviewed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.reviewed) ? raw.reviewed : service.baseline,
   });
 }
 
@@ -255,7 +306,10 @@ function reviveAll(data) {
   return { groups: revived.groups, roles: list, skipped: rawRoles.length - list.length };
 }
 
+let savedCount = 0;   // goes up with every save, so results worked out from the roles can be reused until then
+
 function saveState() {
+  savedCount++;
   const data = {
     version: SAVE_VERSION,
     groups,
@@ -699,8 +753,8 @@ function addRole(role) {
   return role;
 }
 
-function createRole(name = 'New Role', groupId = null) {
-  const role = addRole(makeRole({ name, groupId }));
+function createRole(name = 'New Role', groupId = null, service = 'intune') {
+  const role = addRole(makeRole({ name, groupId, service }));
   setTimeout(() => {
     const input = document.querySelector('.role-name-input');
     if (input) { input.focus(); input.select(); }
@@ -708,11 +762,14 @@ function createRole(name = 'New Role', groupId = null) {
   return role;
 }
 
+// A copy is a new role as far as Intune is concerned, so it doesn't inherit the link to the
+// live one (see `live`)
 function duplicateRole(id) {
   const src = roles.find(r => r.id === id);
   if (!src) return;
   const copy = makeRole({
     name: `${src.name} (Copy)`,
+    service: src.service,
     groupId: src.groupId,
     permissions: new Set(src.permissions),
     description: src.description,
@@ -721,7 +778,8 @@ function duplicateRole(id) {
       ...a, id: uid(), adminGroups: [...a.adminGroups], scopeGroups: [...a.scopeGroups], scopeTags: [...a.scopeTags],
     })),
     reviewed: src.reviewed,
-    unknown: [...(src.unknown || [])],
+    unknown: [...src.unknown],
+    unlisted: [...src.unlisted],
   });
   const idx = roles.findIndex(r => r.id === id);
   roles.splice(idx + 1, 0, copy);
@@ -788,6 +846,7 @@ function openNewRoleMenu(anchor) {
   openMenu(anchor, [
     { label: 'Blank role', hint: 'Start with nothing selected', icon: ICON.plus, onSelect: () => createRole() },
     { label: 'From a built-in role', hint: "Start from one of Microsoft's roles and trim it", icon: ICON.template, onSelect: () => openBuiltInDialog() },
+    { label: 'Windows 365 role', hint: 'For managing Cloud PCs; it has its own permission list', icon: ICON.monitor, onSelect: () => createRole('New Role', null, 'windows365') },
     { label: 'Import from a file', hint: 'A backup, or roles exported from Intune', icon: ICON.upload, onSelect: () => openDataDialog() },
   ]);
 }
@@ -804,7 +863,21 @@ const DESTRUCTIVE_PERMISSIONS = new Set([
   // guidance is to grant these explicitly, in a dedicated role scoped to specific devices.
   permKey('Remote Help app',  'Android unattended control'),
   permKey('Remote Help app',  'Windows unattended control remote sign-in'),
+  // Each of these throws away what is on a Cloud PC, or what its users have saved
+  permKey('Windows 365: CloudPCs', 'Deprovision'),
+  permKey('Windows 365: CloudPCs', 'EndGracePeriod'),
+  permKey('Windows 365: CloudPCs', 'Reprovision'),
+  permKey('Windows 365: CloudPCs', 'Restore'),
+  permKey('Windows 365: CloudPCUserSettingsPersistence', 'Delete'),
 ]);
+
+// Where Microsoft's description doesn't say what is at stake
+const IMPACT_NOTES = {
+  [permKey('Windows 365: CloudPCs', 'Deprovision')]:    'The Cloud PC and everything on it is deleted. This can\'t be undone.',
+  [permKey('Windows 365: CloudPCs', 'EndGracePeriod')]: 'The Cloud PC and everything on it is deleted at once, instead of after seven days.',
+  [permKey('Windows 365: CloudPCs', 'Reprovision')]:    'The user\'s Cloud PC is deleted, with all their data, apps and settings, and replaced by a new one.',
+  [permKey('Windows 365: CloudPCs', 'Restore')]:        'Everything changed on the Cloud PC since the restore point is lost.',
+};
 
 let suppressDestructiveWarnings = false;
 
@@ -831,8 +904,8 @@ function confirmDestructive(items) {
 
     list.innerHTML = items.map(({ category, action }) => `
       <li>
-        <span class="destructive-perm-name">${escHtml(category)} – ${escHtml(action)}</span>
-        <span class="destructive-perm-desc">${escHtml(getPermDescription(category, action))}</span>
+        <span class="destructive-perm-name">${escHtml(permName(permKey(category, action)))}</span>
+        <span class="destructive-perm-desc">${escHtml([getPermDescription(category, action), IMPACT_NOTES[permKey(category, action)]].filter(Boolean).join(' '))}</span>
       </li>`).join('');
     dontShow.checked = false;
 
@@ -868,14 +941,13 @@ function togglePermission(category, action) {
   if (!role) return;
   const key = permKey(category, action);
   role.permissions.has(key) ? role.permissions.delete(key) : role.permissions.add(key);
-  saveState();
-  updateRoleIndicators(role);
+  roleChanged(role);
 }
 
 async function toggleCategory(category) {
   const role = getActiveRole();
   if (!role) return;
-  const cat = PERMISSIONS_DATA.find(c => c.category === category);
+  const cat = serviceOf(role).categories.find(c => c.category === category);
   if (!cat) return;
   const allSelected = cat.permissions.every(p => role.permissions.has(permKey(category, p.action)));
 
@@ -890,21 +962,28 @@ async function toggleCategory(category) {
     const key = permKey(category, p.action);
     allSelected ? role.permissions.delete(key) : role.permissions.add(key);
   });
-  saveState();
-  updateRoleIndicators(role);
+  roleChanged(role);
   renderCategoryCheckboxes(category);
   updateCategoryHeader(category);
 }
 
 // ── Render Helpers ────────────────────────────────────────────────────────────
-// Everything that summarises the open role: the count line, the "to check" and "new" pills,
-// the tab badge, and the role's row in the sidebar.
+// To be called after any edit to the open role: saves it, and refreshes what depends on it
+function roleChanged(role) {
+  saveState();
+  updateRoleIndicators(role);
+  // What there is to check in one role can depend on another: a name in common, or an admin group
+  roles.forEach(other => { if (other !== role) updateSidebarRole(other); });
+}
+
+// Everything that summarises the open role: the count line, the pills after it, the tab badge,
+// and the role's row in the sidebar.
 function updateRoleIndicators(role) {
   const stats = document.getElementById('perm-stats');
   if (stats) {
     const count = role.permissions.size;
-    const cats  = countCategoriesUsed(role);
-    stats.innerHTML = `<strong>${count}</strong> of ${TOTAL_PERMISSIONS} permissions selected` +
+    const cats  = categoriesUsed(role).length;
+    stats.innerHTML = `<strong>${count}</strong> of ${serviceOf(role).total} permissions selected` +
       (count ? ` <span class="meta-sep">·</span> ${plural(cats, 'category', 'categories')}` : '');
   }
   const seg = document.getElementById('seg-selected-count');
@@ -916,6 +995,18 @@ function updateRoleIndicators(role) {
     checksPill.hidden = findings.length === 0;
     checksPill.classList.toggle('pill-warn', findings.some(f => f.level === 'warn'));
     checksPill.innerHTML = `${icon(ICON.alert, 12, 'stroke-width="2.4"')}${findings.length} to check`;
+  }
+
+  const livePill = document.getElementById('live-pill');
+  if (livePill) {
+    const changes = liveChanges(role).length;
+    const since   = role.live && role.live.readAt ? ` on ${formatDate(role.live.readAt)}` : '';
+    livePill.hidden = !role.live;
+    livePill.classList.toggle('pill-new', changes > 0);
+    livePill.innerHTML = `${icon(ICON.link, 12, 'stroke-width="2.3"')}${changes ? plural(changes, 'change', 'changes') : 'In Intune'}`;
+    livePill.title = changes
+      ? `See what has changed here since this role was imported from Intune${since}`
+      : `The same as in Intune when it was imported${since}`;
   }
 
   const fresh = newPermissionKeys(role);
@@ -955,8 +1046,8 @@ function updateCategoryHeader(category) {
   const block = document.querySelector(`.category-block[data-cat="${CSS.escape(category)}"]`);
   if (!block) return;
   const role = getActiveRole();
-  const cat  = PERMISSIONS_DATA.find(c => c.category === category);
-  if (!role || !cat) return;
+  const cat  = role && serviceOf(role).categories.find(c => c.category === category);
+  if (!cat) return;
   const selCount  = cat.permissions.filter(p => role.permissions.has(permKey(category, p.action))).length;
   const total     = cat.permissions.length;
   const hasSelected = selCount > 0;
@@ -1058,7 +1149,7 @@ function applyFilter() {
 
   pane.querySelectorAll('.category-block').forEach(block => {
     const cat        = block.dataset.cat;
-    const catMatches = !!q && cat.toLowerCase().includes(q);
+    const catMatches = !!q && catLabel(cat).toLowerCase().includes(q);
     let visible = 0;
 
     block.querySelectorAll('.perm-row').forEach(row => {
@@ -1078,7 +1169,7 @@ function applyFilter() {
       row.querySelector('.perm-desc').innerHTML   = highlight(desc, q);
     });
 
-    block.querySelector('.category-name').innerHTML = highlight(cat, q);
+    block.querySelector('.category-name').innerHTML = highlight(catLabel(cat), q);
     block.classList.toggle('hidden', visible === 0);
     shown += visible;
   });
@@ -1132,7 +1223,7 @@ function clearFilters() {
 
 function markReviewed(role) {
   const previous = role.reviewed;
-  role.reviewed = CATALOG_DATE;
+  role.reviewed = serviceOf(role).date;
   if (filterMode === 'new') filterMode = 'all';
   saveState();
   renderMainPanel();
@@ -1244,6 +1335,7 @@ function renderRoleItem(role) {
     </div>
     <div class="role-icon ${hueClass(role.id)}">${escHtml(initials(role.name))}</div>
     <div class="role-name" title="${escHtml(role.name)}">${escHtml(role.name || 'Unnamed role')}</div>
+    ${role.service === 'windows365' ? '<span class="service-tag" title="Windows 365 role">W365</span>' : ''}
     <span class="role-flag" title="${warns ? `${plural(warns, 'thing', 'things')} to check` : ''}"${warns ? '' : ' hidden'}></span>
     <div class="role-count" title="Permissions selected">${role.permissions.size}</div>
   `;
@@ -1434,7 +1526,7 @@ function renderMainPanel() {
           <div class="role-editor-actions">
             <button class="btn btn-secondary" id="btn-summary" title="See everything about this role on one page">${icon(ICON.summary, 15)} Summary</button>
             <button class="btn btn-secondary btn-icon-narrow" id="btn-clone" title="Make a copy of this role" aria-label="Clone">${icon(ICON.copy, 15)}<span class="btn-label">Clone</span></button>
-            <button class="btn btn-secondary" id="btn-intune" title="Get a script or JSON that creates this role in Intune">${icon(ICON.cloud, 15)} Create in Intune</button>
+            <button class="btn btn-secondary" id="btn-intune" title="Get a script or JSON that ${role.live ? 'updates' : 'creates'} this role in Intune">${icon(ICON.cloud, 15)} ${role.live ? 'Update' : 'Create'} in Intune</button>
             <button class="btn btn-danger btn-icon-narrow" id="btn-delete" title="Delete this role (you can undo it)" aria-label="Delete">${icon(ICON.trash, 15)}<span class="btn-label">Delete</span></button>
           </div>
           <textarea class="role-desc-input" id="role-desc-input" rows="1" maxlength="500"
@@ -1444,10 +1536,12 @@ function renderMainPanel() {
               ${FOLDER_ICON(13)}
               <select id="role-group-select" class="role-group-select" aria-label="Folder">${groupOptionsHtml(role)}</select>
             </label>
+            ${role.service === 'windows365' ? '<span class="service-tag" title="A Windows 365 custom role. Its permissions are separate from Intune\'s.">Windows 365</span>' : ''}
             <span class="meta-sep">·</span>
             <div class="perm-stats" id="perm-stats"></div>
             <button class="pill" id="checks-pill" title="See what to double-check in this role" hidden></button>
             <button class="pill pill-new" id="new-pill" title="Permissions Microsoft added after this role was last reviewed" hidden></button>
+            <button class="pill" id="live-pill" hidden></button>
           </div>
         </div>
         <div class="role-tabs" role="tablist" aria-label="Role sections">
@@ -1462,14 +1556,11 @@ function renderMainPanel() {
   const nameInput = document.getElementById('role-name-input');
   nameInput.addEventListener('input', e => {
     role.name = e.target.value;
-    saveState();
     const nameEl = document.querySelector(`.role-item[data-id="${role.id}"] .role-name`);
     const iconEl = document.querySelector(`.role-item[data-id="${role.id}"] .role-icon`);
     if (nameEl) { nameEl.textContent = role.name || 'Unnamed role'; nameEl.title = role.name; }
     if (iconEl) iconEl.textContent = initials(role.name);
-    updateRoleIndicators(role);
-    // Whether a name is a duplicate depends on the other roles, so their markers can change too
-    roles.forEach(other => { if (other !== role) updateSidebarRole(other); });
+    roleChanged(role);
   });
   nameInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === 'Escape') nameInput.blur();
@@ -1479,7 +1570,7 @@ function renderMainPanel() {
   autoGrow(descInput);
   descInput.addEventListener('input', () => {
     role.description = descInput.value;
-    saveState();
+    roleChanged(role);
     autoGrow(descInput);
   });
   descInput.addEventListener('keydown', e => {
@@ -1495,6 +1586,7 @@ function renderMainPanel() {
   document.getElementById('btn-intune').addEventListener('click',  () => openIntuneExportDialog(role));
   document.getElementById('btn-delete').addEventListener('click',  () => deleteRole(role.id));
   document.getElementById('checks-pill').addEventListener('click', () => openChecksDialog(role));
+  document.getElementById('live-pill').addEventListener('click', () => openIntuneExportDialog(role));
   document.getElementById('new-pill').addEventListener('click', () => {
     editorTab  = 'permissions';
     filterMode = 'new';
@@ -1692,7 +1784,7 @@ function renderPermissionsTab(body, role) {
 
 function renderPermissionCategories(role) {
   const fresh = new Set(newPermissionKeys(role));
-  return PERMISSIONS_DATA.map(cat => {
+  return serviceOf(role).categories.map(cat => {
     const selCount = cat.permissions.filter(p => role.permissions.has(permKey(cat.category, p.action))).length;
     const hasSelected = selCount > 0;
     const total = cat.permissions.length;
@@ -1700,7 +1792,7 @@ function renderPermissionCategories(role) {
       <section class="category-block${hasSelected ? ' has-selected' : ' collapsed'}" data-cat="${escAttr(cat.category)}">
         <div class="category-header${hasSelected ? ' has-selected' : ''}" role="button" tabindex="0" aria-expanded="${hasSelected}">
           ${icon(ICON.chevron, 15, 'class="category-chevron" stroke-width="2.4"')}
-          <span class="category-name">${escHtml(cat.category)}</span>
+          <span class="category-name">${escHtml(catLabel(cat.category))}</span>
           <button class="category-toggle-all" data-cat="${escAttr(cat.category)}">${selCount === total ? 'Clear all' : 'Select all'}</button>
           <span class="category-badge${hasSelected ? ' has-selected' : ''}" title="Selected / available">${hasSelected ? `${selCount}/${total}` : total}</span>
         </div>
@@ -1711,7 +1803,7 @@ function renderPermissionCategories(role) {
             const isLong  = perm.description.length > CLAMP_FROM;
             const flags   =
               (fresh.has(key)
-                ? `<span class="perm-flag perm-flag-new" title="Added to Intune on ${escAttr(formatDate(perm.added))}">${icon(ICON.sparkle, 11, 'stroke-width="2.4"')}New</span>`
+                ? `<span class="perm-flag perm-flag-new" title="Added by Microsoft on ${escAttr(formatDate(perm.added))}">${icon(ICON.sparkle, 11, 'stroke-width="2.4"')}New</span>`
                 : '') +
               (isDestructive(cat.category, perm.action)
                 ? `<span class="perm-flag" title="You'll be asked to confirm before this is added">${icon(ICON.alert, 11, 'stroke-width="2.4"')}High impact</span>`
@@ -1832,8 +1924,9 @@ document.addEventListener('DOMContentLoaded', () => {
   loadDarkMode();
   loadSidebarWidth();
   loadViewPrefs();
-  loadState();
   loadGraphIds();
+  loadState();
+  recogniseUnlisted();
 
   initSidebarResize();
   initShortcuts();
@@ -1850,6 +1943,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-compare').addEventListener('click',      () => openCompareDialog());
   document.getElementById('btn-find').addEventListener('click',         () => openFindDialog());
+  document.getElementById('btn-access').addEventListener('click',       () => openAccessDialog());
   document.getElementById('btn-export-excel').addEventListener('click', () => exportToExcel(roles));
   document.getElementById('btn-export-image').addEventListener('click', () => exportComparisonImage(roles));
   document.getElementById('btn-data').addEventListener('click',         () => openDataDialog());

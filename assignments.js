@@ -86,7 +86,7 @@ function renderAssignmentsTab(body, role) {
     </div>`;
 
   const list = document.getElementById('assignment-list');
-  const changed = () => { saveState(); updateRoleIndicators(role); };
+  const changed = () => roleChanged(role);
 
   function draw(focusId) {
     if (!role.assignments.length) {
