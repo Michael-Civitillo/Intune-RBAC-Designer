@@ -149,6 +149,18 @@ test('a browser that lets no site store anything still gets a working app', () =
   assert.deepStrictEqual(r, { problem: 'blocked', roles: ['A'], backup: 1, descriptions: true });
 });
 
+test('two windows that know different IDs don\'t keep correcting each other', () => {
+  const r = appWithIds().run((id, read, other) => {
+    roles.push(reviveRole({ id: 'a', name: 'R', permissions: [other], live: { id, name: 'R', description: '', actions: { [read]: other } } }));
+    const theirs = JSON.stringify({ version: SAVE_VERSION, groups: [], roles: roles.map(serializeRole) });
+    roles = []; saveState(); saveGraphIds();
+    localStorage.setItem(STORAGE_KEY, theirs);
+    followOtherWindow();
+    return { shown: [...roles[0].permissions], left: localStorage.getItem(STORAGE_KEY) === theirs, canSave: (saveState(), saveProblem === '') };
+  }, ID(1), APPS('Read'), 'Mobile apps||Update');
+  assert.deepStrictEqual(r, { shown: ['Mobile apps||Read'], left: true, canSave: true });
+});
+
 test('a window never saves over something it hasn\'t seen', () => {
   const app = loadApp();
   const r = app.run(() => {
@@ -478,7 +490,7 @@ test('a removed permission doesn\'t come back under a second ID', () => {
   assert.deepStrictEqual([first(updated).permissions, first(updated).unlisted, first(updated).changes], [[], undefined, ['remove Azure Network Connections – Read']]);
 });
 
-test('importing again corrects a name that belongs to another ID', () => {
+test('importing again corrects a name if the list says that the ID is something else', () => {
   const wipe = 'Remote tasks||Wipe';
   const again = ids => loadApp().run((wipe, ids, id) => {
     // An earlier list had led the app to take M_New for Wipe
@@ -489,9 +501,9 @@ test('importing again corrects a name that belongs to another ID', () => {
     return [[...roles[0].permissions], roles[0].unlisted, plan.changes.length];
   }, wipe, ids, ID(1));
   assert.deepStrictEqual(again({ ids: { [wipe]: 'M_Wipe' }, others: { M_New: ['Remote tasks', 'Wipe it all'] } }), [[], ['M_New'], 0]);
-  assert.deepStrictEqual(again({ ids: { [wipe]: 'M_Wipe' } }), [[], ['M_New'], 0]);
   assert.deepStrictEqual(again({ others: { M_New: ['Remote tasks', 'Wipe it all'] } }), [[], ['M_New'], 0]);
-  // Nothing speaks against the name here: the list just doesn't have it
+  // The list just doesn't have the ID here, perhaps because it is gone and Wipe has a new one
+  assert.deepStrictEqual(again({ ids: { [wipe]: 'M_Wipe' } }), [[wipe], [], 0]);
   assert.deepStrictEqual(again({}), [[wipe], [], 0]);
 });
 
@@ -505,12 +517,15 @@ test('nothing is lost and nothing comes back, in whatever order things happen', 
     const ALL  = ['M_0', 'M_1', 'M_2', 'M_3', 'M_4', 'M_5', 'M_6', 'M_7', 'M_8'];   // the first six are for the KEYS
     const some = percent => new Set(ALL.filter(() => rnd(100) < percent));
     const bring = live => importRoleDefinitions(readRoleDefinitions({ value: [{ id: '00000000-0000-4000-8000-000000000001', displayName: 'R', description: '', rolePermissions: [{ actions: [...live] }] }] }));
+    // Around a list with a wrong guess in it, everything is listed. Otherwise two IDs could go by one name.
+    let wasWrong = false;
     const loadList = () => {
-      const known = some(75), wrong = rnd(3) === 0, [a, b] = [rnd(6), rnd(ALL.length)];
+      const wrong = rnd(3) === 0, whole = wrong || wasWrong, known = some(whole ? 100 : 75), [a, b] = [rnd(6), rnd(ALL.length)];
       const ids = Object.fromEntries(KEYS.map((k, i) => [k, ALL[i]]).filter(([, id]) => known.has(id)));
       if (wrong) { Object.keys(ids).forEach(k => { if (ids[k] === ALL[b]) delete ids[k]; }); ids[KEYS[a]] = ALL[b]; }
-      const others = Object.fromEntries(ALL.filter(id => !Object.values(ids).includes(id) && rnd(2)).map(id => [id, ['Mobile apps', `Odd ${id}`]]));
+      const others = Object.fromEntries(ALL.filter(id => !Object.values(ids).includes(id) && (whole || rnd(2))).map(id => [id, ['Mobile apps', `Odd ${id}`]]));
       graphIds = { ids, others, loadedAt: null, source: '' };
+      wasWrong = wrong;
     };
 
     for (let run = 0; run < 2000; run++) {
@@ -546,15 +561,18 @@ test('an ID only ever goes to the permission it is for', () => {
   const entry = (id, actionName, description = wipe) => ({ id, resourceName: 'Remote tasks', actionName, description });
   // Loads one file after another. Returns the ID for Wipe, and what goes by a name of its own.
   const load = (...files) => {
-    const app = loadApp();
-    app.run(files => files.forEach(value => addGraphIds(readResourceOperations({ value }), 'test')), files);
-    const restarted = loadApp({ saved: { intuneRbacGraphIds: app.run(() => localStorage.getItem('intuneRbacGraphIds')) } });
-    const [now, later] = [app, restarted].map(a => a.run(() => {
-      const used = Object.values(graphIds.ids);
-      return [graphIds.ids['Remote tasks||Wipe'] || null, Object.keys(graphIds.others).filter(id => !used.includes(id)).map(id => `${id} = ${unlistedName(id)}`).sort()];
-    }));
-    assert.deepStrictEqual(later, now, 'the same after a restart');
-    return now;
+    const add = (app, file) => app.run(file => { addGraphIds(readResourceOperations(file), 'test'); }, Array.isArray(file) ? { value: file } : file);
+    const restart = app => loadApp({ saved: { intuneRbacGraphIds: app.run(() => localStorage.getItem('intuneRbacGraphIds')) } });
+    const results = [false, true].map(restarting => {
+      let app = loadApp();
+      files.forEach(file => { add(app, file); if (restarting) app = restart(app); });
+      return app.run(() => {
+        const used = Object.values(graphIds.ids);
+        return [graphIds.ids['Remote tasks||Wipe'] || null, Object.keys(graphIds.others).filter(id => !used.includes(id)).map(id => `${id} = ${unlistedName(id)}`).sort()];
+      });
+    });
+    assert.deepStrictEqual(results[1], results[0], 'the same with a restart after each file');
+    return results[0];
   };
   const right = entry('M_Wipe', 'Wipe'), likeIt = entry('M_New', 'Wipe it all'), renamed = entry('M_Wipe', 'Erase');
   const both = ['M_Wipe', ['M_New = Remote tasks – Wipe it all']];
@@ -571,11 +589,28 @@ test('an ID only ever goes to the permission it is for', () => {
   const neither = [null, ['M_New = Remote tasks – Wipe it all', 'M_Wipe = Remote tasks – Erase']];
   assert.deepStrictEqual(load([renamed, likeIt]), neither);
   assert.deepStrictEqual(load([renamed], [likeIt]), neither);
-  // A file is right about what it lists, whatever was known before: here, that M_Wipe is now something else
-  assert.deepStrictEqual(load([right], [entry('M_Wipe', 'Peek', 'Something else.')]), [null, ['M_Wipe = Remote tasks – Peek']]);
-  // What an earlier version saved, from before guesses were told apart: the list still wins
-  const old = loadApp({ saved: { intuneRbacGraphIds: { ids: { 'Remote tasks||Wipe': 'M_New', 'Remote tasks||Retire': 'M_Retire' }, others: { M_New: ['Remote tasks', 'Wipe it all'] } } } });
-  assert.deepStrictEqual(old.run(() => graphIds.ids), { 'Remote tasks||Retire': 'M_Retire' });
+  // A guess is dropped once the ID turns out to be something else
+  assert.deepStrictEqual(load([likeIt], [entry('M_New', 'Peek', 'Something else.')]), [null, ['M_New = Remote tasks – Peek']]);
+  // What was found by its name stays, even if Microsoft changes the name and the description
+  assert.deepStrictEqual(load([right], [entry('M_Wipe', 'Peek', 'Something else.')]), ['M_Wipe', []]);
+  // Unless the app has that name for another permission
+  assert.deepStrictEqual(load([right], [entry('M_Wipe', 'Retire')]), [null, []]);
+
+  // A newer list, in which Wipe has another ID and another name. The old ID is gone.
+  const rest = loadApp().run(() => PERMISSIONS_DATA.slice(0, 5).flatMap(c => c.permissions.map((p, i) => ({ id: `M_${c.category.replace(/\W/g, '')}_${i}`, resourceName: c.category, actionName: p.action, description: p.description }))));
+  const gone = entry('M_Old', 'Wipe'), goneToo = entry('M_Old', 'Wipe it');
+  assert.ok(rest.length > 15);
+  assert.deepStrictEqual(load([...rest, gone], [...rest, renamed]), ['M_Wipe', []]);
+  assert.deepStrictEqual(load([...rest, goneToo], [...rest, renamed]), ['M_Wipe', []]);
+  assert.deepStrictEqual(load([...rest, gone], [...rest]), [null, []]);
+  // The second page of a list looks different: it has nothing of what is on the first. And a file
+  // that says more pages follow isn't all there is.
+  assert.deepStrictEqual(load([...rest, right], [likeIt]), both);
+  assert.deepStrictEqual(load([...rest, right], { value: rest, '@odata.nextLink': 'https://graph.microsoft.com/next' }), ['M_Wipe', []]);
+
+  // Earlier versions didn't tell guesses apart, and could have an ID in both places
+  const old = loadApp({ saved: { intuneRbacGraphIds: { ids: { 'Remote tasks||Wipe': 'M_Wipe' }, others: { M_Wipe: ['Remote tasks', 'Early name'], M_2: ['Remote tasks', 'Odd'] } } } });
+  assert.deepStrictEqual(old.run(() => [graphIds.ids, graphIds.others]), [{ 'Remote tasks||Wipe': 'M_Wipe' }, { M_2: ['Remote tasks', 'Odd'] }]);
 });
 
 test('loading better IDs corrects the roles, and what was decided about them stays', () => {
@@ -696,6 +731,31 @@ test('undo doesn\'t bring a removed permission back under the name it had before
   };
   assert.deepStrictEqual(run({ [read]: 'M_9', [update]: 'M_1' }, {}, () => { roles[0].permissions.delete('Mobile apps||Update'); }), [[], [], ['remove Mobile apps – Update']]);
   assert.deepStrictEqual(run({}, { M_1: ['Mobile apps', 'Odd'] }, () => { roles[0].unlisted = []; }), [[], [], ['remove Mobile apps – Odd']]);
+});
+
+test('undoing a restore keeps a name that the backup didn\'t have yet', () => {
+  const app = loadApp();
+  importInto(app, roleDef(1, 'Apps', [APPS('Read')]));
+  const file = app.run(() => JSON.parse(JSON.stringify(buildBackup())));
+  app.run(id => { graphIds.ids['Mobile apps||Read'] = id; recogniseAll(); }, APPS('Read'));
+  const restore = file => { graphIds = { ids: {}, others: {}, loadedAt: null, source: '' }; restoreBackup(readBackup(file), 'replace'); };
+  app.run(restore, file);
+  undoLast(app);
+  assert.deepStrictEqual([first(app).permissions, first(app).unlisted, first(app).changes], [['Mobile apps||Read'], undefined, []]);
+  // And what is removed in between, while it is only an ID, is removed under its name too
+  app.run(restore, file);
+  app.run(() => { roles[0].unlisted = []; });
+  undoLast(app);
+  assert.deepStrictEqual([first(app).permissions, first(app).unlisted, first(app).changes], [[], undefined, ['remove Mobile apps – Read']]);
+});
+
+test('a name that only a newer version knows doesn\'t become a tick', () => {
+  const r = appWithIds().run(() => {
+    const role = makeRole({ name: 'R', unlisted: ['M_New', 'M_Odd'] });
+    recognise(role, { M_New: 'Brand new||Read' });
+    return [[...role.permissions], role.unknown, role.unlisted];
+  });
+  assert.deepStrictEqual(r, [[], ['Brand new||Read'], ['M_Odd']]);
 });
 
 test('undo knows an edit from an ID that turned out to be something', () => {

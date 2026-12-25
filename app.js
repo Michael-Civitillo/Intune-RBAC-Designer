@@ -415,7 +415,8 @@ function followOtherWindow() {
   closeDialog();
   hideToast();
   loadState();
-  recogniseAll();
+  // Not saved from here. Two windows that know different IDs would never stop correcting each other.
+  roles.forEach(role => recognise(role));
   if (roles.some(r => r.id === active)) activeRoleId = active;
   savedCount++;
   render();

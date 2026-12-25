@@ -128,10 +128,12 @@ function undoable(change) {
     roles = takeBack(roles, before.roles, after.roles).map(r => {
       const now = replaced.get(r.id);
       if (!now) return r;
-      // If an ID has got another name since, that isn't an edit
-      recognise(now);
-      [r, copies.get(now)].forEach(x => recognise(x, now.live?.actions));
-      return withEditsSince(r, copies.get(now), now);
+      // They are compared by name. An ID can have got another one since, and that isn't an edit, so
+      // it has to go by the same name in all three.
+      const three = [r, copies.get(now), now];
+      const names = Object.assign({}, ...three.map(x => Object.fromEntries(Object.entries(x.live?.actions || {}).filter(([, key]) => key))));
+      three.forEach(x => recognise(x, names));
+      return withEditsSince(...three);
     });
     // A folder that came with the change stays if something has been put in it since. (One from a
     // backup made here has the ID of a folder that is coming back, and isn't needed for that.)

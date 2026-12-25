@@ -48,7 +48,7 @@ const ROLE_API = {
 //   ids:    permKey -> ID
 //   others: ID -> [category, permission, permKey?], for what the tenant lists under a name that the
 //           app doesn't have. The permKey is there if the description is that of a permission the
-//           app does have: it may have been renamed, and is taken for that one if nothing else is.
+//           app does have. Then it is a guess that the two are one, and `ids` may have it too.
 let graphIds = { ids: {}, others: {}, loadedAt: null, source: '' };
 
 function normName(text) {
@@ -76,7 +76,7 @@ function loadGraphIds() {
     // An update of the app may have brought a permission's new name
     const nameNow = key => [...migratePermissions([key])][0];
     Object.entries(saved.ids).forEach(([key, id]) => {
-      if (!isActionId(id) || Object.hasOwn(listed, id)) return;
+      if (!isActionId(id) || (Array.isArray(listed[id]) && listed[id][2])) return;
       if (nameNow(key) === key || !named[nameNow(key)]) named[nameNow(key)] = id;
     });
     // Or the permission itself, which the tenant's list already had
@@ -84,7 +84,7 @@ function loadGraphIds() {
       if (!isActionId(id) || !Array.isArray(name) || name.length < 2 || !name.every(text => typeof text === 'string')) return;
       const [category, action, alike] = name;
       const key = CATALOG_BY_NAME.get(`${normName(category)}|${normName(action)}`);
-      if (key) named[key] = id;
+      if (key && !named[key]) named[key] = id;
       else others[id] = alike ? [category, action, nameNow(alike)] : [category, action];
     });
     graphIds = { ...settleIds(named, others), loadedAt: saved.loadedAt || null, source: saved.source || '' };
@@ -135,27 +135,34 @@ function readResourceOperations(data) {
 // else comes into question: an ID on the wrong permission would have a script grant something
 // nobody asked for.
 function settleIds(named, others) {
-  const ids = { ...named }, alike = new Map();
-  Object.entries(others).forEach(([id, [, , key]]) => {
+  const taken = new Set(Object.values(named)), alike = new Map();
+  const rest  = Object.entries(others).filter(([id]) => !taken.has(id));
+  rest.forEach(([id, [, , key]]) => {
     if (key && !named[key]) alike.set(key, [...(alike.get(key) || []), id]);
   });
+  const ids = { ...named };
   alike.forEach((candidates, key) => { if (candidates.length === 1) ids[key] = candidates[0]; });
-  return { ids, others };
+  return { ids, others: Object.fromEntries(rest) };
 }
 
-// Adds a file to what is known already. It is right about every ID it lists, so whatever was known
-// about those is out. It may be one page of several, so descriptions are looked at again over all
-// of them. Returns whether it could be saved.
+// Adds a file to what is known already. Returns whether that could be saved.
+//
+// An ID stays the same when Microsoft renames what it stands for, so a permission that was found by
+// its name once keeps its ID, unless the file has the name for another one. Guesses are made again
+// over all that is known.
 function addGraphIds(read, source) {
-  const listed = new Set([...Object.values(read.ids), ...Object.keys(read.others)]);
-  const named  = known => Object.entries(known.ids).filter(([, id]) => !Object.hasOwn(known.others, id));
-  graphIds = {
-    ...settleIds(
-      Object.fromEntries([...named(graphIds).filter(([, id]) => !listed.has(id)), ...named(read)]),
-      Object.fromEntries([...Object.entries(graphIds.others).filter(([id]) => !listed.has(id)), ...Object.entries(read.others)]),
-    ),
-    loadedAt: new Date().toISOString(), source,
-  };
+  const byName   = known => Object.entries(known.ids).filter(([, id]) => !Object.hasOwn(known.others, id));
+  const inFile   = new Set([...Object.values(read.ids), ...Object.keys(read.others)]);
+  const namedNow = new Set(byName(read).map(([, id]) => id));
+  const fromList = byName(graphIds).filter(([key]) => PERM_INDEX.get(key)?.service !== 'windows365');
+  // A file with nearly all the IDs known so far is a newer list, and what it no longer has is gone.
+  // Any other is taken for one page of several.
+  const known  = [...fromList.map(([, id]) => id), ...Object.keys(graphIds.others)];
+  const newer  = !read.incomplete && known.filter(id => inFile.has(id)).length > known.length * 0.9;
+  const gone   = new Set(newer ? known.filter(id => !inFile.has(id)) : []);
+  const named  = Object.fromEntries([...byName(graphIds).filter(([, id]) => !gone.has(id) && !namedNow.has(id)), ...byName(read)]);
+  const others = Object.fromEntries([...Object.entries(graphIds.others).filter(([id]) => !gone.has(id)), ...Object.entries(read.others)]);
+  graphIds = { ...settleIds(named, others), loadedAt: new Date().toISOString(), source };
   return saveGraphIds();
 }
 
@@ -222,40 +229,45 @@ function unlistedIn(someRoles) { return [...new Set(someRoles.flatMap(r => r.unl
 
 // Puts everything a role holds under the name its ID has now, after other IDs have been loaded or
 // the app has been updated. What it could only hold as an ID until then becomes an ordinary tick.
-// `known` can say what some IDs are called, { actionId: permKey | null }. Returns whether anything
-// has changed.
-function recognise(role, known = {}) {
+// Returns whether that changed anything.
+function recognise(role, known) {
+  const nameOf = namer(role, known);
   let changed = false;
   if (role.live) {
-    const had = role.live.actions, now = nameActions(role, Object.keys(had));
-    Object.keys(had).forEach(id => { if (Object.hasOwn(known, id)) now[id] = known[id]; });
+    const had = role.live.actions, now = nameActions(Object.keys(had), nameOf);
     changed = Object.keys(had).some(id => had[id] !== now[id]);
     if (changed) followLive(role, now);
   }
-  const findKey = keyFinder(role.service), nameOf = id => (Object.hasOwn(known, id) ? known[id] : findKey(id));
-  const found   = role.unlisted.filter(nameOf);
-  found.forEach(id => role.permissions.add(nameOf(id)));
+  const found = role.unlisted.filter(id => nameOf(id));
   role.unlisted = role.unlisted.filter(id => !found.includes(id));
+  found.forEach(id => hold(role, id, nameOf(id)));
   return changed || found.length > 0;
 }
+
+// Adds a permission to a role: as a tick if the app has it, or else as what is known of it
+function hold(role, id, key) {
+  if (!key) { if (!role.unlisted.includes(id)) role.unlisted.push(id); }
+  else if (PERM_INDEX.get(key)?.service === role.service) role.permissions.add(key);
+  else if (!role.unknown.includes(key)) role.unknown.push(key);
+}
+
 function recogniseAll() {
   const changed = roles.filter(role => recognise(role)).length > 0;
   if (changed) saveState();
   return changed;
 }
 
-// What the permissions of a role's live role are called, { actionId: permKey | null }. The IDs
-// loaded now decide. One they don't have keeps its name, unless that belongs to another ID.
-function nameActions(role, ids) {
+// Returns a function that gives the permission an ID in a role stands for, or null. The IDs loaded
+// now decide. One they don't have keeps the name it had; `known` can have a better one for it.
+function namer(role, known = {}) {
   const findKey = keyFinder(role.service);
-  const own     = (from, key) => (Object.hasOwn(from, key) ? from[key] : null);
-  return Object.fromEntries(ids.map(id => {
+  const own     = (from, id) => (Object.hasOwn(from, id) ? from[id] : null);
+  return id => {
     const listed = findKey(id);
-    if (listed !== undefined) return [id, listed];
-    const name = own(role.live.actions, id), owner = own(graphIds.ids, name);
-    return [id, owner && owner.toLowerCase() !== id.toLowerCase() ? null : name];
-  }));
+    return listed !== undefined ? listed : own(known, id) || own(role.live ? role.live.actions : {}, id);
+  };
 }
+const nameActions = (ids, nameOf) => Object.fromEntries(ids.map(id => [id, nameOf(id)]));
 
 // Moves a linked role on to another record of its live role, { actionId: permKey | null }: what
 // Intune has now, or the same under other names. What is new comes in, what is gone goes, and
@@ -265,7 +277,7 @@ function followLive(role, now) {
   const held   = id => role.unlisted.includes(id) || role.permissions.has(before[id]) || role.unknown.includes(before[id]);
   // Intune may have a permission under a second ID. What was decided about the one goes for the
   // other, and more so if it had a name at the time.
-  const names  = { ...nameActions(role, Object.keys(before)), ...now };
+  const names  = { ...nameActions(Object.keys(before), namer(role)), ...now };
   const sameAs = new Map();
   Object.keys(before).forEach(id => { if (names[id]) sameAs.set(names[id], [...(sameAs.get(names[id]) || []), id]); });
   const wanted = id => {
@@ -279,12 +291,7 @@ function followLive(role, now) {
   role.permissions = new Set([...role.permissions].filter(key => !came.has(key)));
   role.unknown     = role.unknown.filter(key => !came.has(key));
   role.unlisted    = role.unlisted.filter(id => !Object.hasOwn(before, id) && !Object.hasOwn(now, id));
-  comesIn.forEach(id => {
-    const key = now[id];
-    if (!key) role.unlisted.push(id);
-    else if (PERM_INDEX.get(key)?.service === role.service) role.permissions.add(key);
-    else if (!role.unknown.includes(key)) role.unknown.push(key);
-  });
+  comesIn.forEach(id => hold(role, id, now[id]));
   role.live = { ...role.live, actions: now };
 }
 
@@ -408,7 +415,7 @@ function refreshedRole(role, def) {
     permissions: new Set(role.permissions), unlisted: [...role.unlisted], unknown: [...role.unknown],
     notes: { ...role.notes }, assignments: structuredClone(role.assignments),
   };
-  followLive(next, nameActions(role, Object.keys(def.actions)));
+  followLive(next, nameActions(Object.keys(def.actions), namer(role)));
   next.live = { ...liveFrom(def), actions: next.live.actions };
   if (oneLine(role.name) === role.live.name) next.name = def.name;
   if (sameText(role.description, role.live.description)) next.description = def.description;
